@@ -26,6 +26,44 @@ jobs:
           for tool in bash python3 flock sqlite3 rsync tar zip unzip; do
             command -v "$tool"
           done
+      - name: Diagnostic /run (temporaire)
+        # Diagnostic à retirer avant fusion : montage de /run et exécution de scripts.
+        continue-on-error: true
+        run: |
+          findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS /run
+          findmnt -o TARGET,FSTYPE,OPTIONS -R /run
+          probe() {
+            local base="$1" dir script
+            dir="$(sudo mktemp -d "$base/diag-exec-XXXXXX")"
+            script="$dir/probe.sh"
+            sudo sh -c "printf '#!/bin/sh\necho exec-ok\n' > '$script' && chmod 0755 '$script'"
+            sudo "$script" || echo "exec-refuse code=$?"
+          }
+          probe /run
+          probe "$RUNNER_TEMP"
+          sudo sh -c umask
+      - name: Check out witness tree 8776c36 (temporaire)
+        # Diagnostic à retirer avant fusion : arbre témoin vert sur la même machine.
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 8776c36c5079d40b89d01bf7a6d076d425d7ea55
+          path: diag-8776c36
+          persist-credentials: false
+      - name: Diagnostic suites témoins (temporaire)
+        # Diagnostic à retirer avant fusion. Une suite en échec ne bloque pas l'étape.
+        continue-on-error: true
+        run: |
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE/diag-8776c36"
+          only=(--only test_account_paths.py --only test_modcheck_world_lock.sh --only test_c14_jdk_matrix.sh)
+          sudo python3 diag-8776c36/tests/run-isolated.py --results "$RUNNER_TEMP/diag-8776c36" "${only[@]}" \
+            || echo "diag-8776c36 : échec code=$?"
+          sudo python3 tests/run-isolated.py --results "$RUNNER_TEMP/diag-tete" "${only[@]}" \
+            || echo "diag-tete : échec code=$?"
+          for tree in diag-8776c36 diag-tete; do
+            echo "== summary $tree"
+            sudo cat "$RUNNER_TEMP/$tree/summary.json" || echo "summary absent"
+          done
       - name: Run suites in a disposable copy
         # Root-only boundary scenarios run on this disposable hosted VM.
         # No active PZ installation, secrets or production mounts are present.
