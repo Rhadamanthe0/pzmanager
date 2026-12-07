@@ -316,7 +316,7 @@ direct backup shares this deadline; it has no separate 2400-second timeout.
 
 **Steps**:
 1. Server shutdown with warnings (30min default)
-2. Java check: installs the JDK only when `JAVA_PATH` is missing (no system upgrade)
+2. Java check: installs the requested JDK only when it is missing; refreshes APT lists only in that case (no system upgrade)
 3. PZ server update (SteamCMD)
 4. External complete backup (`fullBackup.sh` → Syncthing)
 5. Machine reboot (if `REBOOT_ON_MAINTENANCE=true`) or service restart

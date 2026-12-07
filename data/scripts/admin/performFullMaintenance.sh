@@ -237,21 +237,30 @@ stop_server() {
 # -mtime +N supprimerait à tort la tranche journalière longue conservée par le GFS.
 
 # Phase SYSTEM : la maintenance ne met jamais à jour les paquets du système, cela
-# relève de la mise à jour nocturne de l'hôte (rhada-server). Elle n'installe le
-# JDK que s'il manque, par exemple après un changement de JAVA_VERSION.
+# relève de la mise à jour nocturne de l'hôte (rhada-server). Elle n'installe que
+# le JDK demandé par JAVA_VERSION (.env) lorsqu'il manque, par exemple après un
+# changement de version. Sans JDK demandé installé, elle actualise l'index APT
+# une fois ; elle n'installe jamais un paquet dont dpkg signale déjà la présence.
 update_system() {
-    # Résolution sur les listes APT actuelles, sans commande apt modifiante.
+    # resolve_java_package remplace JAVA_VERSION par le repli : garder la demande.
+    local wanted="${JAVA_VERSION:-25}"
     source "${SCRIPT_DIR}/../lib/jdk_matrix.sh"
     resolve_java_package
-    if [[ ! -d "${JAVA_PATH}" ]]; then
-        log "JDK ${JAVA_VERSION} absent : installation de ${JAVA_PACKAGE}..."
+    if [[ "$JAVA_VERSION" != "$wanted" || ! -d "${JAVA_PATH}" ]]; then
+        log "Actualisation APT pour le JDK ${wanted}..."
         # Deux arguments distincts, pas une chaîne unique : la forme doit rester
         # alignée sur les règles de data/setupTemplates/pzuser-sudoers.
         local -a apt_lock=(-o DPkg::Lock::Timeout=300)
         sudo /usr/bin/apt-get update -qq "${apt_lock[@]}"
-        # Résoudre à nouveau : les candidats viennent d'être actualisés.
+        JAVA_VERSION="$wanted"
         resolve_java_package
-        sudo /usr/bin/apt-get install -y -qq "${apt_lock[@]}" "${JAVA_PACKAGE}"
+        if [[ ! -d "${JAVA_PATH}" ]]; then
+            local status=""
+            status="$(dpkg-query -W -f='${Status}' "${JAVA_PACKAGE}" 2>/dev/null || true)"
+            [[ "$status" != "install ok installed" ]] \
+                || die "${JAVA_PACKAGE} est installé mais ${JAVA_PATH} est absent : réparation manuelle requise, aucune installation lancée."
+            sudo /usr/bin/apt-get install -y -qq "${apt_lock[@]}" "${JAVA_PACKAGE}"
+        fi
     fi
     [[ -d "${JAVA_PATH}" ]] || die "Java non installé"
 }
