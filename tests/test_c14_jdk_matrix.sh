@@ -7,6 +7,7 @@
 #   (3) `java -version` incoherent -> die (exit != 0, message explicite)
 #   (4) binaire EFFECTIF du service : JAVA_PATH/bin/java prime sur `java` du PATH
 #   (5) PZ_JDK_SOURCE=temurin -> nommage temurin ; whitelist C15 etendue
+#   (6) maintenance SYSTEM : JDK present -> aucun apt ; absent -> update puis install
 #   (0) statique : cablage install (resolve avant apt, verify apres),
 #       defauts PZ_JDK_SOURCE, section doc.
 #
@@ -245,6 +246,9 @@ export PZ_JDK_SOURCE="debian"
 consumer="$S/consumer"; mkdir "$consumer"
 printf 'export JAVA_VERSION=25\nexport JAVA_PACKAGE=openjdk-25-jre-headless\nexport JAVA_PATH=/usr/lib/jvm/java-25-openjdk-amd64\n' > "$consumer/.env"
 awk '/^update_system\(\) \{/,/^\}/' "$ROOT/data/scripts/admin/performFullMaintenance.sh" > "$S/update_system.sh"
+# Arbre de maintenance dont /usr/lib/jvm est remappé : le JDK 17 de l'hôte n'existe pas ici.
+consumer_tree="$S/consumer-tree"; mkdir -p "$consumer_tree/admin" "$consumer_tree/lib"
+sed "s#/usr/lib/jvm/#$S/consumer-jvm/#g" "$JDK_LIB" > "$consumer_tree/lib/jdk_matrix.sh"
 set +e
 APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     source "$1/data/scripts/lib/common.sh"
@@ -254,7 +258,7 @@ APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     [[ "$JAVA_VERSION" == 17 ]]
     source_env "$2"
     [[ "$JAVA_VERSION" == 25 ]]
-    SCRIPT_DIR="$1/data/scripts/admin"
+    SCRIPT_DIR="$5/admin"
     source "$3"
     apt_log="$4"
     sudo() {
@@ -264,7 +268,7 @@ APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     report_effective() { printf "effective=%s/%s\n" "$JAVA_VERSION" "$JAVA_PACKAGE"; }
     trap report_effective EXIT
     update_system
-' _ "$ROOT" "$consumer" "$S/update_system.sh" "$S/maintenance-apt.log" > "$S/maintenance.log" 2>&1
+' _ "$ROOT" "$consumer" "$S/update_system.sh" "$S/maintenance-apt.log" "$consumer_tree" > "$S/maintenance.log" 2>&1
 RC=$?
 set -e
 if [[ "$RC" == 73 ]] && grep -q 'apt /usr/bin/apt-get install .*openjdk-17-jre-headless effective=17/openjdk-17-jre-headless' "$S/maintenance-apt.log" &&
@@ -272,6 +276,56 @@ if [[ "$RC" == 73 ]] && grep -q 'apt /usr/bin/apt-get install .*openjdk-17-jre-h
     ok 'resolve17 → reload préférence25 → maintenance installe17 sans changer .env'
 else
     ko 'sélection effective perdue après reload/maintenance'; cat "$S/maintenance.log"
+fi
+
+# --- Maintenance SYSTEM : apt seulement si le JDK manque ------------------------
+# Racine JVM simulée : /usr/lib/jvm est remappé dans une copie de jdk_matrix.sh
+# (même technique que tests/test_maintenance_recovery.py). Résultat indépendant
+# du JDK installé sur l'hôte.
+run_system_phase() {
+    local name="$1" java_version="$2" present="$3" dir="${S}/system-$1"
+    mkdir -p "$dir/admin" "$dir/lib" "$dir/jvm"
+    sed "s#/usr/lib/jvm/#${dir}/jvm/#g" "$JDK_LIB" > "$dir/lib/jdk_matrix.sh"
+    awk '/^update_system\(\) \{/,/^\}/' "$ROOT/data/scripts/admin/performFullMaintenance.sh" > "$dir/update_system.sh"
+    if [[ "$present" == 1 ]]; then mkdir -p "$dir/jvm/java-${java_version}-openjdk-amd64"; fi
+    : > "$dir/apt.log"
+    JAVA_VERSION="$java_version" APT_CACHE_AVAILABLE="openjdk-${java_version}-jre-headless" \
+        bash -eu -c '
+            source "$1/data/scripts/lib/common.sh"
+            SCRIPT_DIR="$2/admin"
+            source "$3"
+            apt_log="$4"
+            sudo() {
+                printf "sudo %s\n" "$*" >> "$apt_log"
+                # L installation simulée crée le répertoire JVM attendu.
+                [[ "$*" == *" install "* ]] && mkdir -p "$JAVA_PATH"
+                return 0
+            }
+            update_system
+        ' _ "$ROOT" "$dir" "$dir/update_system.sh" "$dir/apt.log" > "$dir/out.log" 2>&1
+}
+
+echo "== maintenance SYSTEM =="
+rc=0; run_system_phase present 25 1 || rc=$?
+if [[ "$rc" == 0 && ! -s "$S/system-present/apt.log" ]]; then
+    ok "JDK 25 présent : maintenance sans aucun appel sudo/apt"
+else
+    ko "JDK présent : rc=$rc, appels=$(cat "$S/system-present/apt.log")"; cat "$S/system-present/out.log" >&2
+fi
+
+rc=0; run_system_phase absent 21 0 || rc=$?
+expected_apt=$'sudo /usr/bin/apt-get update -qq -o DPkg::Lock::Timeout=300\nsudo /usr/bin/apt-get install -y -qq -o DPkg::Lock::Timeout=300 openjdk-21-jre-headless'
+if [[ "$rc" == 0 && "$(cat "$S/system-absent/apt.log")" == "$expected_apt" ]]; then
+    ok "JDK 21 absent : update puis install du seul paquet JDK, sans upgrade/autoremove/autoclean"
+else
+    ko "JDK absent : rc=$rc, appels=$(cat "$S/system-absent/apt.log")"; cat "$S/system-absent/out.log" >&2
+fi
+
+if ! grep -qE 'apt-get (upgrade|autoremove|autoclean)' \
+        "$ROOT/data/scripts/admin/performFullMaintenance.sh" "$ROOT/data/setupTemplates/pzuser-sudoers"; then
+    ok "maintenance et sudoers : aucun upgrade/autoremove/autoclean"
+else
+    ko "upgrade/autoremove/autoclean encore présent dans la maintenance ou le sudoers"
 fi
 
 # --- bash -n ----------------------------------------------------------------------

@@ -3,7 +3,7 @@
 # Timer systemd toutes les 5 min. Lock partagé avec pz.sh/performFullMaintenance.sh
 #
 # Mod mis à jour    -> simple redémarrage (le serveur retélécharge l'item au boot)
-# Serveur mis à jour -> maintenance complète (apt, app_update, re-tune JVM) puis
+# Serveur mis à jour -> maintenance complète (app_update, re-tune JVM) puis
 #                       redémarrage du SERVICE seul (--no-reboot) : une MAJ de build
 #                       ne justifie pas un reboot machine.
 
@@ -211,7 +211,7 @@ build_mod_update_reason() {
 
 # Un mod mis à jour ne demande qu'un redémarrage : le serveur PZ retélécharge
 # lui-même l'item Workshop au boot (GetItemState -> NeedsUpdate -> download).
-# La maintenance complète (apt upgrade, app_update validate, re-tune JVM) ne sert
+# La maintenance complète (app_update validate, re-tune JVM) ne sert
 # qu'à une mise à jour du BUILD serveur ; la déclencher pour un mod rebootait la
 # machine plusieurs fois par jour sans rien apporter de plus : son pré-DL des mods
 # (download_workshop_mods) sort immédiatement tant que STEAM_LOGIN vaut anonymous,
