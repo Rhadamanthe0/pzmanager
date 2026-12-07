@@ -7,6 +7,7 @@
 #   (3) `java -version` incoherent -> die (exit != 0, message explicite)
 #   (4) binaire EFFECTIF du service : JAVA_PATH/bin/java prime sur `java` du PATH
 #   (5) PZ_JDK_SOURCE=temurin -> nommage temurin ; whitelist C15 etendue
+#   (6) maintenance SYSTEM : JDK present -> aucun apt ; absent -> update puis install
 #   (0) statique : cablage install (resolve avant apt, verify apres),
 #       defauts PZ_JDK_SOURCE, section doc.
 #
@@ -60,6 +61,18 @@ else
 fi
 MOCKEOF
 chmod +x "$BIN/apt-cache"
+
+# DPKG_INSTALLED="pkg1 pkg2" : paquets que dpkg-query déclare installés.
+cat > "$BIN/dpkg-query" <<'MOCKEOF'
+#!/usr/bin/env bash
+pkg="${*: -1}"
+if [[ " ${DPKG_INSTALLED:-} " == *" ${pkg} "* ]]; then
+    printf 'install ok installed'
+    exit 0
+fi
+exit 1
+MOCKEOF
+chmod +x "$BIN/dpkg-query"
 
 # make_java <chemin> <version-affichee> : faux binaire `java -version` sur stderr.
 make_java() {
@@ -245,6 +258,9 @@ export PZ_JDK_SOURCE="debian"
 consumer="$S/consumer"; mkdir "$consumer"
 printf 'export JAVA_VERSION=25\nexport JAVA_PACKAGE=openjdk-25-jre-headless\nexport JAVA_PATH=/usr/lib/jvm/java-25-openjdk-amd64\n' > "$consumer/.env"
 awk '/^update_system\(\) \{/,/^\}/' "$ROOT/data/scripts/admin/performFullMaintenance.sh" > "$S/update_system.sh"
+# Arbre de maintenance dont /usr/lib/jvm est remappé : le JDK 17 de l'hôte n'existe pas ici.
+consumer_tree="$S/consumer-tree"; mkdir -p "$consumer_tree/admin" "$consumer_tree/lib"
+sed "s#/usr/lib/jvm/#$S/consumer-jvm/#g" "$JDK_LIB" > "$consumer_tree/lib/jdk_matrix.sh"
 set +e
 APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     source "$1/data/scripts/lib/common.sh"
@@ -254,7 +270,7 @@ APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     [[ "$JAVA_VERSION" == 17 ]]
     source_env "$2"
     [[ "$JAVA_VERSION" == 25 ]]
-    SCRIPT_DIR="$1/data/scripts/admin"
+    SCRIPT_DIR="$5/admin"
     source "$3"
     apt_log="$4"
     sudo() {
@@ -264,7 +280,7 @@ APT_CACHE_AVAILABLE=openjdk-17-jre-headless bash -eu -c '
     report_effective() { printf "effective=%s/%s\n" "$JAVA_VERSION" "$JAVA_PACKAGE"; }
     trap report_effective EXIT
     update_system
-' _ "$ROOT" "$consumer" "$S/update_system.sh" "$S/maintenance-apt.log" > "$S/maintenance.log" 2>&1
+' _ "$ROOT" "$consumer" "$S/update_system.sh" "$S/maintenance-apt.log" "$consumer_tree" > "$S/maintenance.log" 2>&1
 RC=$?
 set -e
 if [[ "$RC" == 73 ]] && grep -q 'apt /usr/bin/apt-get install .*openjdk-17-jre-headless effective=17/openjdk-17-jre-headless' "$S/maintenance-apt.log" &&
@@ -272,6 +288,110 @@ if [[ "$RC" == 73 ]] && grep -q 'apt /usr/bin/apt-get install .*openjdk-17-jre-h
     ok 'resolve17 → reload préférence25 → maintenance installe17 sans changer .env'
 else
     ko 'sélection effective perdue après reload/maintenance'; cat "$S/maintenance.log"
+fi
+
+# --- Maintenance SYSTEM : update_system réelle, index et dpkg simulés -----------
+# Racine JVM simulée : /usr/lib/jvm est remappé dans une copie de jdk_matrix.sh
+# (même technique que tests/test_maintenance_recovery.py). Le faux `sudo update`
+# remplace la liste apt-cache par APT_CACHE_AFTER ; le faux `sudo install`
+# ajoute le paquet à DPKG_INSTALLED et crée son répertoire JVM.
+# Arguments : nom, JAVA_VERSION demandé, index avant, index après update,
+# paquets installés, versions dont le répertoire JVM existe, PZ_JDK_SOURCE.
+run_system_case() {
+    local name="$1" wanted="$2" before="$3" after="$4" installed="$5" jvm_versions="$6"
+    local jdk_source="${7:-debian}"
+    local dir="${S}/system-${name}" v
+    mkdir -p "$dir/admin" "$dir/lib" "$dir/jvm"
+    sed "s#/usr/lib/jvm/#${dir}/jvm/#g" "$JDK_LIB" > "$dir/lib/jdk_matrix.sh"
+    awk '/^update_system\(\) \{/,/^\}/' "$ROOT/data/scripts/admin/performFullMaintenance.sh" > "$dir/update_system.sh"
+    for v in $jvm_versions; do mkdir -p "$dir/jvm/java-${v}-openjdk-amd64"; done
+    : > "$dir/apt.log"
+    set +e
+    JAVA_VERSION="$wanted" APT_CACHE_AVAILABLE="$before" APT_CACHE_AFTER="$after" \
+        DPKG_INSTALLED="$installed" APT_LOG="$dir/apt.log" PZ_JDK_SOURCE="$jdk_source" \
+        bash -eu -c '
+            source "$1/data/scripts/lib/common.sh"
+            SCRIPT_DIR="$2/admin"
+            source "$3"
+            sudo() {
+                printf "sudo %s\n" "$*" >> "$APT_LOG"
+                case "$*" in
+                    *" update "*) export APT_CACHE_AVAILABLE="$APT_CACHE_AFTER" ;;
+                    *" install "*)
+                        export DPKG_INSTALLED="$DPKG_INSTALLED $JAVA_PACKAGE"
+                        mkdir -p "$JAVA_PATH" ;;
+                esac
+                return 0
+            }
+            update_system
+            printf "%s %s\n" "$JAVA_VERSION" "$JAVA_PATH" > "$2/version"
+        ' _ "$ROOT" "$dir" "$dir/update_system.sh" > "$dir/out.log" 2>&1
+    echo $? > "$dir/rc"
+    set -e
+}
+
+# jvm_dir <cas> <répertoire JVM> : chemin attendu sous la racine simulée.
+jvm_dir() { printf '%s/system-%s/jvm/%s' "$S" "$1" "$2"; }
+
+# check_system_case <cas> <description> <rc attendu> <appels apt attendus> <version et chemin attendus>
+check_system_case() {
+    local name="$1" description="$2" want_rc="$3" want_apt="$4" want_version="$5"
+    local dir="${S}/system-${name}" rc apt version=""
+    rc="$(cat "$dir/rc")"; apt="$(cat "$dir/apt.log")"
+    if [[ -f "$dir/version" ]]; then version="$(cat "$dir/version")"; fi
+    if [[ "$rc" == "$want_rc" && "$apt" == "$want_apt" && "$version" == "$want_version" ]]; then
+        ok "$description"
+    else
+        ko "$description : rc=$rc version=${version:-?} appels=[$apt]"; cat "$dir/out.log" >&2
+    fi
+}
+
+UPDATE_APT='sudo /usr/bin/apt-get update -qq -o DPkg::Lock::Timeout=300'
+INSTALL_21='sudo /usr/bin/apt-get install -y -qq -o DPkg::Lock::Timeout=300 openjdk-21-jre-headless'
+INSTALL_25='sudo /usr/bin/apt-get install -y -qq -o DPkg::Lock::Timeout=300 openjdk-25-jre-headless'
+INSTALL_TEMURIN_25='sudo /usr/bin/apt-get install -y -qq -o DPkg::Lock::Timeout=300 temurin-25-jre'
+
+echo "== maintenance SYSTEM =="
+run_system_case present 25 "openjdk-25-jre-headless" "openjdk-25-jre-headless" "" "25"
+check_system_case present "(a) JDK 25 présent, index à jour : aucun appel apt" 0 "" "25 $(jvm_dir present java-25-openjdk-amd64)"
+
+run_system_case absent21 21 "openjdk-21-jre-headless" "openjdk-21-jre-headless" "" ""
+check_system_case absent21 "JDK 21 absent : update puis install du seul paquet JDK" 0 "$UPDATE_APT"$'\n'"$INSTALL_21" "21 $(jvm_dir absent21 java-21-openjdk-amd64)"
+
+# Défaut 1 : 25 absent de l'index avant l'update, présent après ; 21 disponible.
+run_system_case defaut1 25 "openjdk-21-jre-headless" "openjdk-21-jre-headless openjdk-25-jre-headless" "" ""
+check_system_case defaut1 "(b) défaut 1 : 25 apparu après update → update puis install 25" 0 "$UPDATE_APT"$'\n'"$INSTALL_25" "25 $(jvm_dir defaut1 java-25-openjdk-amd64)"
+
+# Défaut 2 : 21 présent, 25 absent de l'index même après update : pas d'install.
+run_system_case defaut2 25 "openjdk-21-jre-headless" "openjdk-21-jre-headless" "openjdk-21-jre-headless" "21"
+check_system_case defaut2 "(c) défaut 2 : 21 présent, 25 absent → update seul, repli 21 gardé" 0 "$UPDATE_APT" "21 $(jvm_dir defaut2 java-21-openjdk-amd64)"
+
+# Défaut 3 : 25 installé selon dpkg, répertoire absent : refus, aucune install.
+run_system_case defaut3 25 "openjdk-25-jre-headless" "openjdk-25-jre-headless" "openjdk-25-jre-headless" ""
+check_system_case defaut3 "(d) défaut 3 : paquet installé, répertoire absent → échec, aucun install" 1 "$UPDATE_APT" ""
+if grep -q 'installé mais' "$S/system-defaut3/out.log"; then
+    ok "(d) message explicite : paquet installé mais répertoire absent"
+else
+    ko "(d) message d'erreur absent"; cat "$S/system-defaut3/out.log" >&2
+fi
+
+# N1 : 25 et 21 installés, index sans 25 : le JDK demandé suffit, aucun apt.
+run_system_case both 25 "openjdk-21-jre-headless" "openjdk-21-jre-headless" "openjdk-25-jre-headless openjdk-21-jre-headless" "25 21"
+check_system_case both "(e) 25 et 21 installés, index sans 25 : aucun appel apt, JAVA_PATH du 25" 0 "" "25 $(jvm_dir both java-25-openjdk-amd64)"
+
+# N2 : 25 installé, index sans 25, 21 absent : pas d'install de 21.
+run_system_case installed-only 25 "openjdk-21-jre-headless" "openjdk-21-jre-headless" "openjdk-25-jre-headless" "25"
+check_system_case installed-only "(g) 25 installé, 21 absent, index sans 25 : aucun appel apt" 0 "" "25 $(jvm_dir installed-only java-25-openjdk-amd64)"
+
+# Temurin : 25 absent → update puis install temurin-25-jre.
+run_system_case temurin 25 "" "" "" "" temurin
+check_system_case temurin "(f) temurin 25 absent : update puis install temurin-25-jre" 0 "$UPDATE_APT"$'\n'"$INSTALL_TEMURIN_25" "25 $(jvm_dir temurin temurin-25-jre-amd64)"
+
+if ! grep -qE 'apt-get (upgrade|autoremove|autoclean)' \
+        "$ROOT/data/scripts/admin/performFullMaintenance.sh" "$ROOT/data/setupTemplates/pzuser-sudoers"; then
+    ok "maintenance et sudoers : aucun upgrade/autoremove/autoclean"
+else
+    ko "upgrade/autoremove/autoclean encore présent dans la maintenance ou le sudoers"
 fi
 
 # --- bash -n ----------------------------------------------------------------------

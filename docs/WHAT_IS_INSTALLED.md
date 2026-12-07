@@ -73,7 +73,8 @@ by `linkJvm.sh`. Offline Writing cleanup chooses a separate compatible JDK; see
 `PZ_JDK_SOURCE` (`debian`|`temurin`); the sudoers template already permits the
 three `apt-get install … openjdk-{25,21,17}-jre-headless` lines the fallback
 can pick. Temurin is pinned to `temurin-25-jre` only (no wildcard: a wildcard
-would allow apt option injection as root).
+would allow apt option injection as root). Maintenance never upgrades system
+packages; the host's nightly `apt-get update` and `dist-upgrade` do that.
 
 ---
 
@@ -315,11 +316,10 @@ direct backup shares this deadline; it has no separate 2400-second timeout.
 
 **Steps**:
 1. Server shutdown with warnings (30min default)
-2. System update (`apt upgrade`)
-3. Java update
-4. PZ server update (SteamCMD)
-5. External complete backup (`fullBackup.sh` → Syncthing)
-6. Machine reboot (if `REBOOT_ON_MAINTENANCE=true`) or service restart
+2. Java check: installs the requested JDK only when it is missing; refreshes APT lists only in that case (no system upgrade)
+3. PZ server update (SteamCMD)
+4. External complete backup (`fullBackup.sh` → Syncthing)
+5. Machine reboot (if `REBOOT_ON_MAINTENANCE=true`) or service restart
 
 **Logs**: `/home/pzuser/pzmanager/logs/maintenance/`
 

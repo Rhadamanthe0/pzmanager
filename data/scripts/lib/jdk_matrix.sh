@@ -45,6 +45,22 @@ apt_package_available() {
     ! grep -qE 'Candidate:[[:space:]]+\(none\)' <<<"$out"
 }
 
+# Fixe et exporte JAVA_VERSION/JAVA_PACKAGE/JAVA_PATH pour la version $1, sans
+# sonder apt. Source unique des noms de paquet et de répertoire, selon
+# PZ_JDK_SOURCE (debian|temurin).
+jdk_set_layout() {
+    local v="${1:?version requise}"
+    JAVA_VERSION="$v"
+    if [[ "${PZ_JDK_SOURCE:-debian}" == "temurin" ]]; then
+        JAVA_PACKAGE="temurin-${v}-jre"
+        JAVA_PATH="/usr/lib/jvm/temurin-${v}-jre-amd64"
+    else
+        JAVA_PACKAGE="openjdk-${v}-jre-headless"
+        JAVA_PATH="/usr/lib/jvm/java-${v}-openjdk-amd64"
+    fi
+    export JAVA_VERSION JAVA_PACKAGE JAVA_PATH
+}
+
 # Resout le triple effectif JAVA_VERSION/JAVA_PACKAGE/JAVA_PATH et l'exporte.
 # Ordre : version demandee (JAVA_VERSION, defaut 25) puis LTS decroissants
 # (21, 17), dedupliques ; premier paquet avec un candidat apt gagne.
@@ -53,15 +69,12 @@ resolve_java_package() {
     local desired="${JAVA_VERSION:-25}" os=""
     os="$(jdk_os_id)"
     if [[ "${PZ_JDK_SOURCE:-debian}" == "temurin" ]]; then
-        JAVA_VERSION="$desired"
-        JAVA_PACKAGE="temurin-${desired}-jre"
-        JAVA_PATH="/usr/lib/jvm/temurin-${desired}-jre-amd64"
-        export JAVA_VERSION JAVA_PACKAGE JAVA_PATH
+        jdk_set_layout "$desired"
         log "JDK source=temurin : ${JAVA_PACKAGE} (${JAVA_PATH}) sur ${os}."
         return 0
     fi
     local -a cands=()
-    local v seen=" " pkg=""
+    local v seen=" "
     for v in "$desired" 21 17; do
         [[ "$v" =~ ^[0-9]+$ ]] || continue
         if [[ "$seen" != *" $v "* ]]; then
@@ -70,16 +83,12 @@ resolve_java_package() {
         fi
     done
     for v in "${cands[@]}"; do
-        pkg="openjdk-${v}-jre-headless"
-        if apt_package_available "$pkg"; then
-            JAVA_VERSION="$v"
-            JAVA_PACKAGE="$pkg"
-            JAVA_PATH="/usr/lib/jvm/java-${v}-openjdk-amd64"
-            export JAVA_VERSION JAVA_PACKAGE JAVA_PATH
+        jdk_set_layout "$v"
+        if apt_package_available "$JAVA_PACKAGE"; then
             if [[ "$v" != "$desired" ]]; then
-                log "JDK ${desired} indisponible sur ${os} : repli documente vers ${v} (${pkg})."
+                log "JDK ${desired} indisponible sur ${os} : repli documente vers ${v} (${JAVA_PACKAGE})."
             else
-                log "JDK ${v} selectionne (${pkg}) sur ${os}."
+                log "JDK ${v} selectionne (${JAVA_PACKAGE}) sur ${os}."
             fi
             return 0
         fi

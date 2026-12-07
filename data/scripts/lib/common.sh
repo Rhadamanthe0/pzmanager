@@ -675,7 +675,7 @@ private_state_path() {
 # Corollaire, et c'est ce qui a été retiré ici : le nettoyage « si le fichier a
 # plus d'une heure, je le supprime » ne servait à rien et CASSAIT la garantie
 # ci-dessus. Le mtime du fichier date de sa CRÉATION et n'est jamais rafraîchi ;
-# une maintenance légitimement longue (apt + steamcmd validate + backup hors-site)
+# une maintenance légitimement longue (steamcmd validate + backup hors-site)
 # se faisait donc supprimer son fichier de verrou sous les pieds, après quoi
 # l'exécution suivante en créait un nouveau et démarrait EN PARALLÈLE — exactement
 # la collision que le verrou existait pour empêcher.
