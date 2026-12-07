@@ -238,21 +238,21 @@ stop_server() {
 
 # Phase SYSTEM : la maintenance ne met jamais à jour les paquets du système, cela
 # relève de la mise à jour nocturne de l'hôte (rhada-server). Elle n'installe que
-# le JDK demandé par JAVA_VERSION (.env) lorsqu'il manque, par exemple après un
-# changement de version. Sans JDK demandé installé, elle actualise l'index APT
-# une fois ; elle n'installe jamais un paquet dont dpkg signale déjà la présence.
+# le JDK demandé par JAVA_VERSION (.env) lorsque son répertoire manque.
+# Le répertoire du JDK demandé décide seul : sans lui, APT est actualisé une
+# fois, puis un repli déjà installé est accepté. Un paquet que dpkg déclare
+# installé n'est jamais réinstallé.
 update_system() {
-    # resolve_java_package remplace JAVA_VERSION par le repli : garder la demande.
+    # Version demandée : resolve_java_package la remplace par le repli.
     local wanted="${JAVA_VERSION:-25}"
     source "${SCRIPT_DIR}/../lib/jdk_matrix.sh"
-    resolve_java_package
-    if [[ "$JAVA_VERSION" != "$wanted" || ! -d "${JAVA_PATH}" ]]; then
+    jdk_set_layout "$wanted"
+    if [[ ! -d "${JAVA_PATH}" ]]; then
         log "Actualisation APT pour le JDK ${wanted}..."
         # Deux arguments distincts, pas une chaîne unique : la forme doit rester
         # alignée sur les règles de data/setupTemplates/pzuser-sudoers.
         local -a apt_lock=(-o DPkg::Lock::Timeout=300)
         sudo /usr/bin/apt-get update -qq "${apt_lock[@]}"
-        JAVA_VERSION="$wanted"
         resolve_java_package
         if [[ ! -d "${JAVA_PATH}" ]]; then
             local status=""
