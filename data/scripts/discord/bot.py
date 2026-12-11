@@ -1705,7 +1705,7 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     uptime_txt = _fmt_dur(s["uptime"]) if s["pid"] else "—"
     server_parts = " · ".join(txt for txt in (players_txt, net_txt, fps_txt) if txt)
     embed.add_field(
-        name=f"**Serveur · {state} · ⏱️ {uptime_txt}**",
+        name=f"Serveur · {state} · ⏱️ {uptime_txt}",
         value=server_parts or "—",
         inline=False)
 

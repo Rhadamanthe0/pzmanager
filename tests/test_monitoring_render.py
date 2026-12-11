@@ -34,7 +34,9 @@ class MonitoringRender(unittest.TestCase):
             embed = bot._monitoring_embed(_modele())
         self.assertEqual(embed.title, "📊 Monitoring serveur")
         self.assertEqual(_nom_champ_serveur(embed),
-                         "**Serveur · 🟢 actif · ⏱️ 4h 49m**")
+                         "Serveur · 🟢 actif · ⏱️ 4h 49m")
+        for champ in embed.fields:
+            self.assertNotIn("**", champ["name"])
         self.assertEqual(_champ_serveur(embed),
                          "👥 **0** joueur · 📡 **0**↑/**0**↓ paq/s "
                          "(client max **0%** du cap) · **9.7** fps")
@@ -60,15 +62,15 @@ class MonitoringRender(unittest.TestCase):
     def test_cinq_etats_dans_le_nom_du_champ(self):
         cas = (
             ({"pid": 123, "service_state": "active", "uptime": 3600},
-             "**Serveur · 🟢 actif · ⏱️ 1h 0m**"),
+             "Serveur · 🟢 actif · ⏱️ 1h 0m"),
             ({"pid": None, "service_state": "inactive", "uptime": None, "players": 0},
-             "**Serveur · 🔴 inactif · ⏱️ —**"),
+             "Serveur · 🔴 inactif · ⏱️ —"),
             ({"pid": None, "service_state": "activating", "uptime": None},
-             "**Serveur · 🟠 démarrage · ⏱️ —**"),
+             "Serveur · 🟠 démarrage · ⏱️ —"),
             ({"pid": None, "service_state": "deactivating", "uptime": None},
-             "**Serveur · 🟠 arrêt · ⏱️ —**"),
+             "Serveur · 🟠 arrêt · ⏱️ —"),
             ({"pid": None, "service_state": "unknown", "uptime": None},
-             "**Serveur · 🟠 état indéterminé · ⏱️ —**"),
+             "Serveur · 🟠 état indéterminé · ⏱️ —"),
         )
         for maj, attendu in cas:
             with self.subTest(attendu=attendu):
