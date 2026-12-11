@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from test_sec_markdown import bot, _serveur
+from test_sec_markdown import bot, _serveur, _nom_champ_serveur
 
 
 class MemoryMonitoring(unittest.TestCase):
@@ -28,8 +28,8 @@ class MemoryMonitoring(unittest.TestCase):
         color, alerts = bot._status(s)
         self.assertFalse(any('INACTIF' in alert for alert in alerts))
         self.assertTrue(any('indéterminé' in alert for alert in alerts))
-        field = next(field for field in bot._monitoring_embed(s).fields if field['name'] == 'Serveur')
-        self.assertIn('état indéterminé', field['value'])
+        embed = bot._monitoring_embed(s)
+        self.assertIn('état indéterminé', _nom_champ_serveur(embed))
 
     def test_service_accounting_and_actual_limit(self):
         result = subprocess.CompletedProcess([], 0, stdout=(
@@ -48,7 +48,8 @@ class MemoryMonitoring(unittest.TestCase):
         field = next(f for f in bot._monitoring_embed(s).fields if f["name"] == "🧠 RAM de PZ")
         self.assertIn("10.0 / 20 Go", field["value"])
         self.assertIn("50%", field["value"])
-        self.assertIn("RAM résidente PZ hors cache **6.0 Go**", field["value"])
+        self.assertNotIn("résidente", field["value"])
+        self.assertNotIn("plafond Linux", field["value"])
         self.assertNotIn("18.0 / 20 Go", field["value"])
         self.assertNotIn("11.0 Go", field["value"])
         self.assertNotIn("pic compté", field["value"])
@@ -98,12 +99,14 @@ class MemoryMonitoring(unittest.TestCase):
             field = next(f for f in bot._monitoring_embed(s).fields if f["name"] == "🧠 RAM de PZ")
         self.assertIn("9.2 / 20 Go", field["value"])
         self.assertIn("46%", field["value"])
-        self.assertIn("RAM résidente PZ hors cache **5.0 Go**", field["value"])
+        self.assertNotIn("résidente", field["value"])
+        self.assertNotIn("plafond Linux", field["value"])
+        self.assertIn("heap du jeu **3.7 / 20 Go** · **19%**", field["value"])
         self.assertNotIn("17.2 / 20 Go", field["value"])
         self.assertNotIn("11.1 Go", field["value"])
         self.assertIn("3.7 / 20 Go", field["value"])
         self.assertIn("19%", field["value"])
-        self.assertEqual(len(field["value"].splitlines()), 3)
+        self.assertEqual(len(field["value"].splitlines()), 2)
         self.assertFalse(any("RAM totale" in a for a in bot._status(s)[1]))
 
     def test_unverified_cap_not_displayed(self):
@@ -118,9 +121,10 @@ class MemoryMonitoring(unittest.TestCase):
         s = _serveur("player")
         s.update(service_rss_bytes=8 * 2**30, memory_limit_bytes=20 * 2**30)
         field = next(f for f in bot._monitoring_embed(s).fields if f["name"] == "🧠 RAM de PZ")
-        self.assertIn("RAM PZ hors cache — / 20 Go", field["value"])
+        self.assertIn("hors cache : — / 20 Go · mesure indisponible", field["value"])
         self.assertIn("mesure indisponible", field["value"])
-        self.assertIn("RAM résidente PZ hors cache —", field["value"])
+        self.assertNotIn("résidente", field["value"])
+        self.assertIn("heap du jeu —", field["value"])
         self.assertNotIn("40%", field["value"])
 
     def test_cgroup_noncache_calculation_keeps_shmem_once(self):
@@ -151,7 +155,7 @@ class MemoryMonitoring(unittest.TestCase):
         s = _serveur("player")
         s.update(metrics)
         field = next(f for f in bot._monitoring_embed(s).fields if f["name"] == "🧠 RAM de PZ")
-        self.assertIn("RAM PZ hors cache — / 20 Go", field["value"])
+        self.assertIn("hors cache : — / 20 Go · mesure indisponible", field["value"])
         self.assertNotIn("18.0 / 20 Go", field["value"])
 
     def test_incomplete_rss_cannot_fallback_to_cached_vmrss(self):

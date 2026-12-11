@@ -20,7 +20,7 @@ class ConfiguredIni(unittest.TestCase):
     expected.write_text('MaxPlayers=12\nMaxPacketsPerSecond=1000\n')
     second=bot.collect_stats(previous)
     view=_serveur('fixture');view.update(second,game_net={'pps_sent':1,'pps_recv':2,'recv_pps_max_client':50,'recv_pps_max_name':'fixture'})
-    field=next(field['value'] for field in bot._monitoring_embed(view).fields if field['name']=='Serveur')
+    field=next(field['value'] for field in bot._monitoring_embed(view).fields if 'Serveur ·' in field['name'])
     row=dict(zip(bot._CSV_HEADER,bot._csv_row(view)))
     print('FIRST caps',first['max_players'],first['max_pps'],'SECOND caps',second['max_players'],second['max_pps'],'EMBED',field,'CSV ratio',row['recv_cap_pct'],flush=True)
     self.assertIsNone(first['max_players'])
