@@ -33,6 +33,10 @@ def _install_discord_stub():
     class _Embed:
         def __init__(self, *args, **kwargs):
             self.fields = []
+            self.title = kwargs.get("title")
+            self.color = kwargs.get("color")
+            self.timestamp = kwargs.get("timestamp")
+            self.footer = None
 
         def add_field(self, *args, **kwargs):
             if kwargs:
@@ -42,7 +46,7 @@ def _install_discord_stub():
                 self.fields.append(dict(zip(names, args)))
 
         def set_footer(self, *args, **kwargs):
-            pass
+            self.footer = kwargs.get("text", args[0] if args else None)
 
     class _Client:
         def __init__(self, *args, **kwargs):
@@ -136,8 +140,15 @@ def _serveur(nom):
 
 def _champ_serveur(embed):
     for field in embed.fields:
-        if field.get("name") == "Serveur":
+        if "Serveur ·" in field.get("name", ""):
             return field.get("value", "")
+    raise AssertionError("champ Serveur absent de l'embed")
+
+
+def _nom_champ_serveur(embed):
+    for field in embed.fields:
+        if "Serveur ·" in field.get("name", ""):
+            return field.get("name", "")
     raise AssertionError("champ Serveur absent de l'embed")
 
 

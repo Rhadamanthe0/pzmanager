@@ -1671,15 +1671,14 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     xmx = _xmx_gb()
     gc = s["gc"]
 
-    embed = discord.Embed(title="📊 Monitoring serveur", color=color,
-                          timestamp=datetime.now(timezone.utc))
+    embed = discord.Embed(title="📊 Monitoring serveur", color=color)
 
     state = "🟢 actif" if s["pid"] else {
         "inactive": "🔴 inactif", "activating": "🟠 démarrage", "deactivating": "🟠 arrêt",
         "unknown": "🟠 état indéterminé",
     }.get(s.get("service_state", "inactive"), "🟠 état indéterminé")
     players = s.get("players")
-    players_txt = (f" · 👥 **{players}** joueur{'s' if players != 1 else ''}"
+    players_txt = (f"👥 **{players}** joueur{'s' if players > 1 else ''}"
                    if players is not None else "")
     # Réseau : priorité aux paquets/s INTERNES exacts de PZ (exporteur Prometheus,
     # émis↑ / reçus↓, tous clients) ; repli sur la mesure NIC (proxy) sinon.
@@ -1687,7 +1686,7 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     if gnet:
         sent = f"{gnet['pps_sent']:.0f}" if gnet.get("pps_sent") is not None else "—"
         received = f"{gnet['pps_recv']:.0f}" if gnet.get("pps_recv") is not None else "—"
-        net_txt = f" · 📡 **{sent}**↑/**{received}**↓ paq/s"
+        net_txt = f"📡 **{sent}**↑/**{received}**↓ paq/s"
         # % du cap = client entrant le plus actif vs MaxPacketsPerSecond (par client).
         mc, max_pps = gnet.get("recv_pps_max_client"), s.get("max_pps")
         if mc is not None and max_pps:
@@ -1698,14 +1697,16 @@ def _monitoring_embed(s: dict) -> discord.Embed:
             who = f"**{discord.utils.escape_markdown(str(name))[:64]}** " if name else "client "
             net_txt += f" ({who}max **{mc / max_pps * 100:.0f}%** du cap)"
     elif net:
-        net_txt = f" · 📡 **{net['pps']:.0f}** paq/s (NIC proxy)"
+        net_txt = f"📡 **{net['pps']:.0f}** paq/s (NIC proxy)"
     else:
         net_txt = ""
     fps = s.get("srv_fps")
-    fps_txt = f" · ⚙️ **{fps:.1f}** fps" if fps is not None else ""
+    fps_txt = f"**{fps:.1f}** fps" if fps is not None else ""
+    uptime_txt = _fmt_dur(s["uptime"]) if s["pid"] else "—"
+    server_parts = " · ".join(txt for txt in (players_txt, net_txt, fps_txt) if txt)
     embed.add_field(
-        name="Serveur",
-        value=f"{state}{players_txt}{net_txt}{fps_txt} · uptime **{_fmt_dur(s['uptime'])}**",
+        name=f"Serveur · {state} · ⏱️ {uptime_txt}",
+        value=server_parts or "—",
         inline=False)
 
     # L'affichage exclut le cache récupérable pour PZ ET pour la machine.
@@ -1715,26 +1716,21 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     if gc:
         used_g, pct = gc[0] / 1024, gc[1]
         capacity = f"{xmx:g}" if xmx is not None else "—"
-        heap_line = f"Jeu (heap) **{used_g:.1f} / {capacity} Go** · **{pct}%**"
+        heap_line = f"heap du jeu **{used_g:.1f} / {capacity} Go** · **{pct}%**"
     else:
-        heap_line = "Jeu (heap) —"
+        heap_line = "heap du jeu —"
     noncache_bytes = s.get("memory_noncache_bytes")
     limit_bytes = s.get("memory_limit_bytes")
     if noncache_bytes is not None and limit_bytes:
         total_pct = round(noncache_bytes / limit_bytes * 100)
-        total_line = (f"RAM PZ hors cache **{noncache_bytes / 1073741824:.1f} / {limit_bytes / 1073741824:g} Go**"
-                      f"  `{_bar(total_pct)}`  **{total_pct}%** · plafond Linux appliqué sur le brut")
+        total_line = (f"hors cache : **{noncache_bytes / 1073741824:.1f} / {limit_bytes / 1073741824:g} Go**"
+                      f" `{_bar(total_pct)}` **{total_pct}%**")
     elif limit_bytes:
-        total_line = f"RAM PZ hors cache — / {limit_bytes / 1073741824:g} Go · mesure indisponible"
+        total_line = f"hors cache : — / {limit_bytes / 1073741824:g} Go · mesure indisponible"
     else:
-        total_line = "RAM PZ hors cache — · plafond non confirmé"
-    resident_bytes = s.get("service_nonfile_rss_bytes")
-    if resident_bytes is not None:
-        resident_line = f"RAM résidente PZ hors cache **{resident_bytes / 1073741824:.1f} Go**"
-    else:
-        resident_line = "RAM résidente PZ hors cache —"
+        total_line = "hors cache : — · plafond non confirmé"
     embed.add_field(name="🧠 RAM de PZ",
-                    value=f"{total_line}\n{resident_line}\n{heap_line}", inline=False)
+                    value=f"{total_line}\n{heap_line}", inline=False)
 
     # RAM de la machine : la vraie marge anti OOM-kill OS. Le cache est
     # récupérable à tout moment, donc un % élevé n'alarme pas tant qu'il reste du libre.
@@ -1743,11 +1739,11 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     # PZ, qui n'est pas récupérable — l'inclure induisait en erreur.
     used_txt = f"**{used_pct:.0f}%**" if used_pct is not None else "—"
     bar_txt = f" `{_bar(used_pct)}`" if used_pct is not None else ""
-    avail_txt = f"**{avail/1048576:.1f} Go**" if avail is not None else "— Go"
+    avail_txt = f"**{avail/1048576:.1f} Go**" if avail is not None else "—"
     total_txt = f"{total/1048576:.1f}" if total is not None else "—"
     embed.add_field(
         name="🖥️ RAM de la machine",
-        value=f"{used_txt} utilisée (cache récupérable exclu){bar_txt} · {avail_txt} dispo / {total_txt}",
+        value=f"{avail_txt} dispo / {total_txt} ({used_txt} utilisée hors cache){bar_txt}",
         inline=False)
 
     # Températures (le mobile initial : chauffe du mini-PC), sur 2 lignes :
@@ -1771,7 +1767,7 @@ def _monitoring_embed(s: dict) -> discord.Embed:
         mx = max(cores_stat)
         iv = int(MONITORING_INTERVAL)
         window = f"{iv // 60} min" if iv >= 60 and iv % 60 == 0 else f"{iv}s"
-        cpu_title = f"⚙️ CPU (sur {window})"
+        cpu_title = f"⚙️ CPU ({window})"
         cpu_line = f"moyenne coeurs **{avg:.0f}%** · coeur le plus utilisé **{mx:.0f}%**"
     elif s["load"]:
         cores = os.cpu_count() or 1
@@ -1799,7 +1795,6 @@ def _monitoring_embed(s: dict) -> discord.Embed:
     if alerts:
         embed.add_field(name="⚠️ Alertes", value="\n".join(alerts), inline=False)
 
-    embed.set_footer(text=f"maj toutes les {MONITORING_INTERVAL}s")
     return embed
 
 

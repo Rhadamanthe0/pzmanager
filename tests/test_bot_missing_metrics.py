@@ -122,13 +122,13 @@ class MissingMetrics(unittest.TestCase):
 
     def test_machine_memory_missing_partial_zero_and_nominal(self):
         cases = (
-            (None, '—', '— Go', '', '', False),
-            ('MemTotal: 8388608 kB\n', '—', '— Go', '', '', False),
-            ('MemAvailable: 4194304 kB\n', '—', '4.0 Go', '4096', '', False),
-            ('MemAvailable: 0 kB\n', '—', '0.0 Go', '0', '', True),
-            ('MemTotal: 8388608 kB\nMemAvailable: 0 kB\n', '**100%**', '0.0 Go', '0', '100.0', True),
-            ('MemTotal: 8388608 kB\nMemAvailable: 8388608 kB\n', '**0%**', '8.0 Go', '8192', '0.0', False),
-            ('MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n', '**50%**', '4.0 Go', '4096', '50.0', False),
+            (None, '—', '— dispo', '', '', False),
+            ('MemTotal: 8388608 kB\n', '—', '— dispo', '', '', False),
+            ('MemAvailable: 4194304 kB\n', '—', '**4.0 Go** dispo', '4096', '', False),
+            ('MemAvailable: 0 kB\n', '—', '**0.0 Go** dispo', '0', '', True),
+            ('MemTotal: 8388608 kB\nMemAvailable: 0 kB\n', '**100%**', '**0.0 Go** dispo', '0', '100.0', True),
+            ('MemTotal: 8388608 kB\nMemAvailable: 8388608 kB\n', '**0%**', '**8.0 Go** dispo', '8192', '0.0', False),
+            ('MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n', '**50%**', '**4.0 Go** dispo', '4096', '50.0', False),
         )
         for meminfo, used, available, csv_available, csv_used, warning in cases:
             with self.subTest(meminfo=meminfo):
@@ -140,9 +140,9 @@ class MissingMetrics(unittest.TestCase):
                 self.assertIn(used + ' utilisée', field)
                 self.assertIn(available, field)
                 if not meminfo or 'MemTotal' not in meminfo:
-                    self.assertTrue(field.endswith('/ —'), field)
+                    self.assertIn('/ — (', field)
                 else:
-                    self.assertTrue(field.endswith('/ 8.0'), field)
+                    self.assertIn('/ 8.0 (', field)
                 row = dict(zip(bot._CSV_HEADER, bot._csv_row(observed)))
                 self.assertEqual(row['ram_avail_mb'], csv_available)
                 self.assertEqual(row['ram_used_pct'], csv_used)
@@ -353,7 +353,7 @@ class PlayerSessionCounter(unittest.TestCase):
                         pid=observed['pid'], invocation=observed['invocation'],
                         uptime=observed['uptime'], players=observed['players'],
                         embed=next(f['value'] for f in bot._monitoring_embed(observed).fields
-                                   if f['name'] == 'Serveur'),
+                                   if 'Serveur ·' in f['name']),
                         csv_players=dict(zip(bot._CSV_HEADER, bot._csv_row(observed)))['players'],
                         online=sorted(prev.get('online', set())),
                     )
@@ -373,7 +373,8 @@ class PlayerSessionCounter(unittest.TestCase):
                 for row in (stopped, cold):
                     self.assertEqual(row['players'], 0)
                     self.assertEqual(row['csv_players'], '0')
-                    self.assertIn('**0** joueurs', row['embed'])
+                    self.assertIn('**0** joueur', row['embed'])
+                    self.assertNotIn('**0** joueurs', row['embed'])
                 for row in (starting, resumed):
                     self.assertIsNone(row['players'])
                     self.assertEqual(row['csv_players'], '')
