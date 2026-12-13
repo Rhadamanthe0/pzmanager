@@ -13,9 +13,47 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
+import sys
 import tempfile
 import time
+
+ROOT_PARENT = '/var/lib'
+
+
+def unsafe_parent_reason(path, root):
+    """Renvoie None si ``path`` peut recevoir la copie, sinon la raison du refus."""
+    path = str(path)
+    if not os.path.isabs(path):
+        return f'chemin non absolu : {path!r}'
+    if not os.path.exists(path):
+        return f'chemin absent : {path}'
+    if not os.path.isdir(path):
+        return f'pas un dossier : {path}'
+    if os.path.realpath(path) != os.path.normpath(path):
+        return f'composant lien symbolique : {path}'
+    try:
+        flags = os.statvfs(path).f_flag
+    except OSError as error:
+        return f'statvfs impossible pour {path} : {error}'
+    if flags & os.ST_NOEXEC:
+        return f'montage noexec : {path}'
+    if root:
+        current = os.path.normpath(path)
+        while True:
+            info = os.stat(current)
+            mode = info.st_mode
+            if info.st_uid != 0:
+                return f'ancêtre non root : {current}'
+            if stat.S_ISVTX & mode:
+                return f'bit sticky : {current}'
+            if mode & 0o022:
+                return f'ancêtre inscriptible par le groupe ou les autres : {current}'
+            if current == '/':
+                break
+            current = os.path.dirname(current)
+    return None
 
 
 def main():
@@ -28,10 +66,17 @@ def main():
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1]
     names = subprocess.check_output(['git', '-C', str(source), 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).decode().split('\0')
-    args.results.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Les helpers privilégiés exigent aussi des ancêtres root non modifiables.
-    # /var/tmp convient au manager, mais son mode sticky reste refusé en root.
-    temporary_parent = '/run' if os.geteuid() == 0 else '/var/tmp'
+    # /run peut être monté noexec sur certains runners (AWS) : les copies
+    # root y perdraient l'exécution. /var/tmp convient au manager, mais
+    # son mode sticky reste refusé en root ; en root, utiliser /var/lib.
+    is_root = os.geteuid() == 0
+    temporary_parent = ROOT_PARENT if is_root else '/var/tmp'
+    reason = unsafe_parent_reason(temporary_parent, is_root)
+    if reason is not None:
+        print(f'run-isolated: parent temporaire refusé {temporary_parent!r} : {reason}', file=sys.stderr)
+        return 1
+    args.results.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix='pz-tests-isolated-', dir=temporary_parent) as temporary:
         base = Path(temporary); root = base / 'repository'; root.mkdir()
         for name in names:
