@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import signal
+import tempfile
 import unittest
 
 ROOT=Path(os.environ['PZ_TEST_ROOT'])
@@ -90,10 +91,14 @@ class SocketActivation(unittest.TestCase):
         ufwconf=state/'ufw.conf';ufwconf.write_text('ENABLED=yes\n')
         reader=project/'data/scripts/lib/ufw_access.py'
         reader.write_text(reader.read_text().replace('Path("/etc/default/ufw")','Path('+repr(str(defaults))+')').replace('Path("/etc/ufw/ufw.conf")','Path('+repr(str(ufwconf))+')'))
-        binary=base/'bin';binary.mkdir()
+        # Fake ufw under TMPDIR, which the harness keeps exec-capable; /run may
+        # be noexec, and PATH lookup would then silently fall back to real UFW.
+        binary=Path(tempfile.mkdtemp(prefix='ssh-ufw-bin-',dir=os.environ['TMPDIR']));self.addCleanup(shutil.rmtree,binary)
         canned=(ROOT/'tests/test_c12_ufw.sh').read_text().split('cat > "$BIN/ufw" <<\'MOCKEOF\'\n',1)[1].split('\nMOCKEOF',1)[0]
         (binary/'ufw').write_text(canned);(binary/'ufw').chmod(0o755)
         env=dict(os.environ,PATH=str(binary)+':'+os.environ['PATH'],MOCK_DIR=str(state),PZ_SSHD_CONFIG=str(config))
+        resolved=subprocess.run(['bash','-c','command -v ufw'],env=env,capture_output=True,text=True,timeout=10)
+        self.assertEqual(resolved.stdout.strip(),str(binary/'ufw'),'fake ufw must shadow the real one before any planner run')
         planned=subprocess.run(['bash','-c','source "$1" fixture; configure_firewall','_',str(project/'data/scripts/install/setupSystem.sh')],env=env,capture_output=True,text=True,timeout=40)
         self.assertEqual(planned.returncode,0,planned.stderr+planned.stdout)
         self.assertIn(str(ports[0])+'/tcp ALLOW IN Anywhere',(state/'ufw.rules').read_text())
