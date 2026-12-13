@@ -31,7 +31,9 @@ jobs:
         # No active PZ installation, secrets or production mounts are present.
         run: |
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sudo python3 tests/run-isolated.py --results "$RUNNER_TEMP/pz-test-results"
+          # Namespace privé avec /run remonté noexec : reproduit les runners
+          # AWS où /run est noexec, sur tout runner.
+          sudo unshare --mount --propagation private sh -c 'mount -o remount,bind,noexec /run && exec python3 tests/run-isolated.py --results "$1"' sh "$RUNNER_TEMP/pz-test-results"
       - name: Verify SSH socket authority on disposable hosted VM
         if: ${{ runner.environment == 'github-hosted' }}
         env:
