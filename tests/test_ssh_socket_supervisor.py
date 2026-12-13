@@ -165,7 +165,7 @@ if mode=='command-failure':raise SystemExit(1)
         self.assert_clean()
 
     def test_publish_transfers_only_both_result_trees(self):
-        public=Path(tempfile.mkdtemp(prefix='ssh-result-access-',dir=os.environ['TMPDIR']))
+        public=Path(tempfile.mkdtemp(prefix='ssh-result-access-',dir='/run'))
         public.chmod(0o755);self.addCleanup(shutil.rmtree,public)
         first=public/'pz-test-results';second=public/'pz-ssh-socket-results'
         foreign=public/'unrelated';foreign.mkdir(mode=0o700)
@@ -173,7 +173,7 @@ if mode=='command-failure':raise SystemExit(1)
             directory.mkdir(mode=0o700)
             (directory/'probe.log').write_text('private test result')
         (first/'summary.json').write_text(json.dumps({'suites':89,'failures':[]}))
-        binary=public/'bin';binary.mkdir()
+        binary=Path(tempfile.mkdtemp(prefix='ssh-result-bin-',dir=os.environ['TMPDIR']));self.addCleanup(shutil.rmtree,binary)
         (binary/'sudo').write_text('#!/bin/sh\nexec "$@"\n');(binary/'sudo').chmod(0o755)
         (binary/'id').write_text('#!/bin/sh\ncase "$1" in -u|-g) echo 65533;; *) exit 2;; esac\n');(binary/'id').chmod(0o755)
         block=(ROOT/'.github/workflows/tests.yml').read_text().split('      - name: Publish test summary\n',1)[1].split('      - name: Retain test results\n',1)[0].split('        run: |\n',1)[1]

@@ -106,14 +106,7 @@ class RunnerIsolation(unittest.TestCase):
     def test_children_have_private_home_runtime_and_no_ssh_startup(self):
         with tempfile.TemporaryDirectory(prefix='pz-runner-probe-') as temporary:
             base = Path(temporary)
-            repository = base / 'mini-repository'
-            tests = repository / 'tests'
-            tests.mkdir(parents=True)
-            shutil.copy2(ROOT / 'tests/run-isolated.py', tests / 'run-isolated.py')
-            shutil.copytree(ROOT / 'data/scripts/lib', repository / 'data/scripts/lib')
-            (tests / 'test_probe.py').write_text(textwrap.dedent(PROBE))
-            subprocess.run(['git', 'init', '-q', str(repository)], check=True,
-                           capture_output=True, text=True)
+            _repository, tests = self._make_mini_repository(base, 'test_probe.py', PROBE)
             home, runtime = base / 'caller-home', base / 'caller-runtime'
             home.mkdir(mode=0o700)
             runtime.mkdir(mode=0o700)
@@ -201,7 +194,7 @@ class RunnerIsolation(unittest.TestCase):
             with self.subTest(name='non-root-owned'):
                 if os.geteuid() != 0:
                     self.skipTest('NON VÉRIFIÉ : root requis pour chown vers 65533')
-                foreign = base / 'foreign-owned'
+                foreign = Path(temporary).resolve() / 'foreign-owned'
                 foreign.mkdir()
                 foreign.chmod(0o755)
                 try:
