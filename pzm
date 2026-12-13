@@ -235,7 +235,8 @@ cmd_install() {
             local helper="/usr/local/libexec/pzmanager/install/setupSystem.sh"
             [[ "$action" == system ]] || helper="/usr/local/libexec/pzmanager/install/configurationInitiale.sh"
             [[ -f "$helper" && -x "$helper" ]] || {
-                echo "Helper privilégié absent : $helper ; réinstaller les helpers root de PZManager." >&2
+                echo "Helper privilégié absent : $helper" >&2
+                echo "Relancer l'installateur en root sur cette installation existante (install.sh --existing <commit 40 hexadécimaux>) pour poser les scripts root depuis un clone privé ; voir docs/TROUBLESHOOTING.md, « Complete Restoration »." >&2
                 return 1
             }
             if [[ "$action" == system ]]; then

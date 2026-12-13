@@ -357,6 +357,34 @@ restoration succeeds.
 sudoers file is regenerated from the template, never taken from the archive.
 SSH only with `--restore-ssh`.
 
+### Existing installation (root helpers, Java, sudoers)
+
+On an installation that predates the root helpers — or after any change to
+`data/scripts/` or `data/setupTemplates/`, whose staged copies in
+`/usr/local/libexec/pzmanager` go stale — refresh them from a pinned commit.
+Fetch the installer outside the game account's home first (never execute a
+script from that writable home as root), then run it as root with the full
+40-hex commit id:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rhadamanthe0/pzmanager/<commit-40-hex>/data/scripts/install.sh -o /root/pzmanager-install.sh
+sudo PZ_USER=pzuser42 bash /root/pzmanager-install.sh --existing <commit-40-hex>
+```
+
+The installer clones that commit into a private root-owned temporary
+directory and stops without changing anything unless the commit is an
+ancestor of (or equal to) `origin/main`. It then stages the root scripts,
+reads `JAVA_VERSION`/`PZ_JDK_SOURCE` from the existing `.env`
+declaratively (the `.env` is never executed), installs and verifies the Java
+package as root, and rewrites `/etc/sudoers.d/<PZ_USER>` with the single
+`/sbin/reboot` rule. With `PZ_JDK_SOURCE=temurin` and no APT candidate, it
+stops and asks you to declare the Adoptium source as root first; it never
+declares a package source itself. It touches neither the game service, the
+world, the `.env`, nor the game account's code, and it stops or restarts
+nothing. Rerun this after every change to `data/scripts/` or
+`data/setupTemplates/`. Without `--existing`, an existing installation is
+still refused unchanged.
+
 ### Comparison
 
 | Type | Scope | Rollback on failure | Usage |
@@ -407,11 +435,10 @@ chmod 600 ~/.ssh/* 2>/dev/null
 
 ### Invalid Sudoers
 
-```bash
-# Reinstall through the trusted root helper; replace UTILISATEUR
-sudo /usr/local/libexec/pzmanager/install/setupSystem.sh \
-  --manager-root /home/UTILISATEUR/pzmanager
-```
+Rewrite the file from the current template with the existing-installation
+procedure above (`install.sh --existing <commit-40-hex>`, with the real
+`PZ_USER`): it validates with `visudo -cf` and publishes atomically, without
+running the rest of `setupSystem.sh` (account, packages, firewall, PATH).
 
 ## Insufficient Disk Space
 

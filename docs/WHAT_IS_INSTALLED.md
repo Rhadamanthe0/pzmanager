@@ -75,6 +75,16 @@ run as root. Maintenance never installs Java and never upgrades system
 packages; the host's nightly `apt-get update` and `dist-upgrade` do that,
 and they update Java too.
 
+**Existing installation**: `install.sh --existing <commit 40 hex>` (run as
+root, fetched outside the game account's home) clones the pinned commit —
+verified as an ancestor of `origin/main` before anything changes — stages
+the root scripts under `/usr/local/libexec/pzmanager`, installs and verifies
+the Java package selected from the existing `.env`, and rewrites the
+sudoers file with the single reboot rule. See
+[Troubleshooting](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`:
+the staged copies are snapshots.
+
 ---
 
 ## User and Permissions

@@ -33,6 +33,18 @@ For multiple servers, use a custom username:
 curl -fsSL ... | sudo PZ_USER=pzuser42 bash
 ```
 
+**Existing installation**: refresh the root scripts, Java and sudoers from a
+pinned commit instead — fetch the installer outside the game account's home,
+then run it as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rhadamanthe0/pzmanager/<commit-40-hex>/data/scripts/install.sh -o /root/pzmanager-install.sh
+sudo PZ_USER=pzuser42 bash /root/pzmanager-install.sh --existing <commit-40-hex>
+```
+
+See [existing installation](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`.
+
 <details>
 <summary>Manual installation (advanced)</summary>
 
