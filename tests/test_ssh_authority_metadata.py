@@ -2,9 +2,10 @@
 import importlib.util,json,os,pathlib,shutil,tempfile,unittest
 ROOT=pathlib.Path(os.environ['PZ_TEST_ROOT'])
 @unittest.skipUnless(os.geteuid()==0, 'root-owned metadata fixture required')
+@unittest.skipUnless('TMPDIR' in os.environ, 'TMPDIR du harnais requis')
 class Evidence(unittest.TestCase):
  def test_typed_pid1_other_services(self):
-  with tempfile.TemporaryDirectory(dir='/run',prefix='review-ssh-wire-') as tmp:
+  with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'],prefix='review-ssh-wire-') as tmp:
    tmp=pathlib.Path(tmp)
    spec=importlib.util.spec_from_file_location('authority',ROOT/'data/scripts/lib/ssh_listener_authority.py')
    a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)

@@ -18,9 +18,10 @@ ROOT=Path(os.environ['PZ_TEST_ROOT'])
 
 
 @unittest.skipUnless(os.geteuid()==0,'root-owned cleanup fixture required')
+@unittest.skipUnless('TMPDIR' in os.environ,'TMPDIR du harnais requis')
 class Cleanup(unittest.TestCase):
     def setUp(self):
-        self.base=Path(tempfile.mkdtemp(prefix='ssh-cleanup-',dir='/run'))
+        self.base=Path(tempfile.mkdtemp(prefix='ssh-cleanup-',dir=os.environ['TMPDIR']))
         self.addCleanup(shutil.rmtree,self.base)
         self.run=self.base/'run';self.run.mkdir()
         self.units=self.run/'systemd/system';self.units.mkdir(parents=True)
@@ -164,7 +165,7 @@ if mode=='command-failure':raise SystemExit(1)
         self.assert_clean()
 
     def test_publish_transfers_only_both_result_trees(self):
-        public=Path(tempfile.mkdtemp(prefix='ssh-result-access-',dir='/run'))
+        public=Path(tempfile.mkdtemp(prefix='ssh-result-access-',dir=os.environ['TMPDIR']))
         public.chmod(0o755);self.addCleanup(shutil.rmtree,public)
         first=public/'pz-test-results';second=public/'pz-ssh-socket-results'
         foreign=public/'unrelated';foreign.mkdir(mode=0o700)

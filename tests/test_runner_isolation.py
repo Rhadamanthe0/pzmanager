@@ -136,7 +136,8 @@ class RunnerIsolation(unittest.TestCase):
             after = {path: path.read_bytes() for folder in (home, runtime)
                      for path in folder.iterdir()}
             self.assertEqual(before, after, 'caller home/runtime were modified')
-            log = (results / 'test_probe.py.log').read_text()
+            log_path = results / 'test_probe.py.log'
+            log = log_path.read_text() if log_path.is_file() else ''
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr + log)
             evidence = json.loads(proof.read_text())
             self.assertTrue(evidence['private_locks_and_inherited_fds'])
@@ -197,6 +198,20 @@ class RunnerIsolation(unittest.TestCase):
                     self.assertIsNotNone(
                         runner.unsafe_parent_reason(str(path), True),
                         f'parent accepted: {name}={path}')
+            with self.subTest(name='non-root-owned'):
+                if os.geteuid() != 0:
+                    self.skipTest('NON VÉRIFIÉ : root requis pour chown vers 65533')
+                foreign = base / 'foreign-owned'
+                foreign.mkdir()
+                foreign.chmod(0o755)
+                try:
+                    os.chown(foreign, 65533, -1)
+                except PermissionError:
+                    self.skipTest('NON VÉRIFIÉ : chown vers 65533 refusé')
+                reason = runner.unsafe_parent_reason(str(foreign), True)
+                self.assertIsNotNone(reason)
+                self.assertIn('non root', reason)
+                self.assertIn(str(foreign), reason)
 
     def test_parent_validation_rejects_noexec_when_available(self):
         runner = self._load_runner()
@@ -223,31 +238,13 @@ class RunnerIsolation(unittest.TestCase):
         self.assertIn('noexec', reason)
 
     def test_parent_validation_accepts_safe_root_directory_when_available(self):
+        if os.geteuid() != 0:
+            self.skipTest('NON VÉRIFIÉ : root requis pour ce test')
         runner = self._load_runner()
-        candidates = []
-        tmpdir = os.environ.get('TMPDIR')
-        created = None
-        if tmpdir and Path(tmpdir).is_dir():
-            try:
-                created = Path(tempfile.mkdtemp(prefix='pz-safe-parent-', dir=tmpdir))
-            except OSError:
-                created = None
-            if created is not None:
-                created.chmod(0o755)
-                candidates.append(created)
-            candidates.append(Path(tmpdir))
-        candidates.extend([Path(runner.ROOT_PARENT), Path('/var/lib'), Path('/run')])
-        try:
-            accepted = [path for path in candidates
-                        if runner.unsafe_parent_reason(str(path), True) is None]
-            reason = (runner.unsafe_parent_reason(str(accepted[0]), True)
-                      if accepted else 'no candidate')
-        finally:
-            if created is not None:
-                shutil.rmtree(created, ignore_errors=True)
-        if not accepted:
-            self.skipTest('NON VÉRIFIÉ : aucun dossier root sûr disponible')
-        self.assertIsNone(reason)
+        if not Path(runner.ROOT_PARENT).exists():
+            self.skipTest('NON VÉRIFIÉ : ROOT_PARENT absent')
+        reason = runner.unsafe_parent_reason(runner.ROOT_PARENT, True)
+        self.assertIsNone(reason, f'ROOT_PARENT refusé : {reason}')
 
     def test_root_copy_runs_with_noexec_run_mount(self):
         if os.geteuid() != 0:
