@@ -106,8 +106,8 @@ ENV_STUBBED=true
 printf '# stub test C16 (restaure en fin de test)\n' > "$REPO_ENV"
 
 # --- Mocks -------------------------------------------------------------------
-# sudo : depile -u/VAR= puis execute (style C11). `sudo /bin/cat /etc/sudoers.d`
-# echoue naturellement (fichier absent) -> branche "Ignore" du backup.
+# sudo : depile -u/VAR= puis execute (style C11), pour les helpers de
+# restauration qui en usent encore. fullBackup.sh ne l'appelle plus (C6).
 cat > "${BIN}/sudo" <<'MOCKEOF'
 #!/usr/bin/env bash
 while (( $# > 0 )); do
@@ -495,9 +495,39 @@ if declare -F refuse_sudoers_from_backup >/dev/null 2>&1 && declare -F install_s
     else
         ok "sudoers : dest regeneree depuis le template"
     fi
-    grep -q "pzuser.*NOPASSWD.*apt-get" "$PZ_SUDOERS_DEST" \
-        && ok "sudoers : contenu regenere == template (lignes apt-get)" \
-        || ko "sudoers : contenu regenere inattendu -- $(cat "$PZ_SUDOERS_DEST")"
+    if grep -qx 'pzuser ALL=(ALL) NOPASSWD: /sbin/reboot' "$PZ_SUDOERS_DEST" \
+        && ! grep -qE 'apt-get|/bin/cat' "$PZ_SUDOERS_DEST"; then
+        ok "sudoers : contenu regenere == template (reboot seul)"
+    else
+        ko "sudoers : contenu regenere inattendu -- $(cat "$PZ_SUDOERS_DEST")"
+    fi
+
+    # Archive sans aucun etc/sudoers.d (format des backups actuels) :
+    # la restauration ne doit pas en dépendre et régénère quand même.
+    reset_restore_env
+    A_NOSUDO="${SANDBOX}/a-nosudoers.zip"
+    make_zip "$A_NOSUDO" '
+w("config/" + phome + "/.ssh/authorized_keys", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QgdGVzdA== u@h\n")
+w("zomboid/Saves/Multiplayer/world/player.bin", "world\n")
+import sqlite3
+connection = sqlite3.connect(":memory:")
+connection.execute("CREATE TABLE whitelist (username TEXT)")
+connection.execute("INSERT INTO whitelist VALUES (?)", ("test",))
+w("zomboid/db/servertest.db", connection.serialize())
+connection.close()
+w("zomboid/Server/servertest.ini", "ini\n")
+'
+    if run_restore "$A_NOSUDO" --restore-ssh; then
+        ok "sudoers absent de l'archive : restore nominal exit 0"
+    else
+        ko "sudoers absent de l'archive : restore exit != 0"; sed 's/^/  [out] /' "${SANDBOX}/r-out.log" || true
+    fi
+    if grep -qx 'pzuser ALL=(ALL) NOPASSWD: /sbin/reboot' "$PZ_SUDOERS_DEST" \
+        && ! grep -q 'SYSTEM-SENTINEL' "$PZ_SUDOERS_DEST"; then
+        ok "sudoers absent de l'archive : dest regeneree depuis le template (reboot seul)"
+    else
+        ko "sudoers absent de l'archive : dest non regeneree -- $(cat "$PZ_SUDOERS_DEST" 2>/dev/null)"
+    fi
 else
     ko "sudoers : fonctions refuse_sudoers_from_backup/install_sudoers absentes"
 fi

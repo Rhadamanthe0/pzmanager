@@ -97,12 +97,15 @@ ENV_STUBBED=true
 printf '# stub test C6 (restauré en fin de test)\n' > "$REPO_ENV"
 
 # --- Mocks -------------------------------------------------------------------
-# sudo : toujours en échec (branche "Ignoré" du script, sans prompt).
+# sudo : double journalisant ses appels puis en échec. fullBackup.sh ne doit
+# plus l'appeler du tout ; le journal sudo.log doit rester vide (voir cas (3)).
 cat > "${BIN}/sudo" <<'MOCKEOF'
 #!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "${MOCK_SUDO_LOG:?}"
 exit 1
 MOCKEOF
 chmod +x "${BIN}/sudo"
+export MOCK_SUDO_LOG="${SANDBOX}/sudo.log"
 # zip émulé via python zipfile (format réel). Comprend `zip -r -q DEST membres...`.
 # Fautes : MOCK_ZIP_CORRUPT=1 -> fichier non-ZIP (exit 0, la validation doit
 # rejeter) ; MOCK_ZIP_CHANGE_LATEST=1 -> rebascule latest vers
@@ -215,6 +218,7 @@ fresh_case() {
     export BACKUP_DIR="$BKP" BACKUP_LATEST_LINK="$BKP/latest" SYNC_BACKUPS_DIR="$SYNC"
     export PZ_USER="pzuser" OFFSITE_BACKUP_COUNT=7 PZ_PURGE_LEGACY=0
     unset MOCK_ZIP_CORRUPT MOCK_ZIP_CHANGE_LATEST MOCK_ZIP_CHANGE_TARGET
+    : > "${SANDBOX}/sudo.log"
 }
 zip_count() { find "$1" -maxdepth 1 -type f -name '*.zip' 2>/dev/null | wc -l | tr -d ' '; }
 partial_left() { find "$1" -maxdepth 1 -name '*.partial' 2>/dev/null | wc -l | tr -d ' '; }
@@ -328,11 +332,22 @@ names = z.namelist()
 assert any(n.startswith('config/') for n in names), "pas de config/"
 assert any(n.startswith('zomboid/') for n in names), "pas de zomboid/"
 assert any('player.bin' in n for n in names), "pas de données monde"
+assert not any('etc/sudoers.d' in n for n in names), "sudoers.d présent dans l'archive: %s" % names
 PYEOF
 then
-    ok "cas nominal : ZIP contient config + zomboid (Saves)"
+    ok "cas nominal : ZIP contient config + zomboid (Saves), sans etc/sudoers.d"
 else
-    ko "cas nominal : contenu ZIP incomplet"; show_out
+    ko "cas nominal : contenu ZIP incomplet ou sudoers.d présent"; show_out
+fi
+if [[ ! -s "${SANDBOX}/sudo.log" ]]; then
+    ok "cas nominal : fullBackup.sh n'appelle plus sudo"
+else
+    ko "cas nominal : sudo appelé par fullBackup.sh -- $(cat "${SANDBOX}/sudo.log")"; show_out
+fi
+if ! grep -q '\bsudo\b' "$SCRIPT"; then
+    ok "statique : aucun sudo dans fullBackup.sh"
+else
+    ko "statique : sudo encore présent dans fullBackup.sh"
 fi
 (( $(partial_left "$SYNC") == 0 )) && ok "cas nominal : pas de .partial" || ko "cas nominal : .partial résiduel"
 

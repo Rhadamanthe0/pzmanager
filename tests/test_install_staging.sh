@@ -86,7 +86,8 @@ printf '#!/bin/sh\nexit 0\n' > /test-bin/visudo
 chmod +x /test-bin/visudo
 PATH="/test-bin:$PATH" bash -c 'source "$1/setupSystem.sh" pzfixture "$2"; load_ports_from_env "$2"; [[ "$PZ_PORT_GAME" == 17261 ]]; install_sudoers' _ "$helper" "$manager_home/pzmanager/.env"
 [[ "$(stat -c '%u:%a' /etc/sudoers.d/pzfixture)" == 0:440 ]]
-grep -q 'pzfixture.*NOPASSWD.*apt-get' /etc/sudoers.d/pzfixture
+grep -qx 'pzfixture ALL=(ALL) NOPASSWD: /sbin/reboot' /etc/sudoers.d/pzfixture
+! grep -qE 'apt-get|/bin/cat' /etc/sudoers.d/pzfixture
 echo 'OK stage complet root-owned, alias public, contexte custom, sudoers natif.'
 # Bascule réelle d'UID ; seuls sudo et le bus sont des frontières simulées.
 cat > /test-bin/sudo <<'SUDO'

@@ -79,9 +79,8 @@ for key in keys:print(key+'='+str(state[key]))
         common=self.repo/'data/scripts/lib/common.sh'
         with common.open('a') as out:
             out.write('\nnotify() { printf "%s\\n" "$*" >> "$MAINT_TEST_NOTES"; }\nwait_for_server_ready() { if [[ "$0" == */core/pz.sh ]]; then return "${MAINT_TEST_STOP_READY_RC:-0}"; fi; return "${MAINT_TEST_READY_RC:-0}"; }\n')
-        # APT et /usr/lib/jvm sont des frontières de ce banc de récupération.
-        # Garder le vrai résolveur ; remapper son seul chemin OS dans SA copie.
-        self.executable(self.bin/'apt-cache', '#!/bin/bash\necho "Candidate: 25.0-fixture"\n')
+        # /usr/lib/jvm est une frontière de ce banc de récupération.
+        # Remapper son seul chemin OS dans SA copie du résolveur.
         matrix=self.repo/'data/scripts/lib/jdk_matrix.sh'
         os_path='JAVA_PATH="/usr/lib/jvm/java-${v}-openjdk-amd64"'
         self.assertIn(os_path,matrix.read_text())

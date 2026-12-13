@@ -353,7 +353,8 @@ sudo /usr/local/libexec/pzmanager/install/configurationInitiale.sh \
 Optional flags are `--force` and `--restore-ssh`. Start the server only after
 restoration succeeds.
 
-**Restores**: Sudoers, systemd services/timers, scripts, .env and Zomboid data;
+**Restores**: systemd services/timers, scripts, .env and Zomboid data; the
+sudoers file is regenerated from the template, never taken from the archive.
 SSH only with `--restore-ssh`.
 
 ### Comparison
