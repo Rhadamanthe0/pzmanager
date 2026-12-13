@@ -20,7 +20,7 @@ is present.
 |---|---|
 | [QUICKSTART.md](QUICKSTART.md) | Installing from scratch, first start, uninstall |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Code layout, dispatcher → script layers, the `.env` model, the control-FIFO design, the automation timers and what each one does |
-| [WHAT_IS_INSTALLED.md](WHAT_IS_INSTALLED.md) | What lands on the machine: packages, dedicated user, sudoers, firewall, the systemd units themselves |
+| [WHAT_IS_INSTALLED.md](WHAT_IS_INSTALLED.md) | What lands on the machine: packages, dedicated user, sudoers (reboot only), firewall, the systemd units themselves |
 | [USAGE.md](USAGE.md) | Day-to-day operation: server lifecycle and its locks, backups, the SteamID whitelist model, the inactive-access purge |
 | [CONFIGURATION.md](CONFIGURATION.md) | `.env` reference — every key, its default and its effect |
 | [SERVER_CONFIG.md](SERVER_CONFIG.md) | Project Zomboid's own settings (`servertest.ini`, sandbox vars), ports |

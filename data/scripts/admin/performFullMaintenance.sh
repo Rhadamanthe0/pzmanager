@@ -236,33 +236,31 @@ stop_server() {
 # compris celui de :14 qui suit cette maintenance. Roter ici avec un simple
 # -mtime +N supprimerait à tort la tranche journalière longue conservée par le GFS.
 
-# Phase SYSTEM : la maintenance ne met jamais à jour les paquets du système, cela
-# relève de la mise à jour nocturne de l'hôte (rhada-server). Elle n'installe que
-# le JDK demandé par JAVA_VERSION (.env) lorsque son répertoire manque.
-# Le répertoire du JDK demandé décide seul : sans lui, APT est actualisé une
-# fois, puis un repli déjà installé est accepté. Un paquet que dpkg déclare
-# installé n'est jamais réinstallé.
+# Phase SYSTEM : la maintenance ne met jamais à jour les paquets du système.
+# Cela relève de la mise à jour nocturne de l'hôte (rhada-server).
+# Elle n'installe pas Java non plus.
+# Java est installé par l'installateur lancé en root.
+# Les mises à jour du système mettent Java à jour.
+# Ici, le répertoire du JDK demandé par JAVA_VERSION (.env) décide seul.
+# S'il manque, un JDK déjà installé (25, 21 ou 17) sert de repli.
+# La vérification n'appelle ni sudo ni apt-get.
+# Sans aucun JDK installé, la maintenance s'arrête.
 update_system() {
-    # Version demandée : resolve_java_package la remplace par le repli.
     local wanted="${JAVA_VERSION:-25}"
     source "${SCRIPT_DIR}/../lib/jdk_matrix.sh"
     jdk_set_layout "$wanted"
-    if [[ ! -d "${JAVA_PATH}" ]]; then
-        log "Actualisation APT pour le JDK ${wanted}..."
-        # Deux arguments distincts, pas une chaîne unique : la forme doit rester
-        # alignée sur les règles de data/setupTemplates/pzuser-sudoers.
-        local -a apt_lock=(-o DPkg::Lock::Timeout=300)
-        sudo /usr/bin/apt-get update -qq "${apt_lock[@]}"
-        resolve_java_package
-        if [[ ! -d "${JAVA_PATH}" ]]; then
-            local status=""
-            status="$(dpkg-query -W -f='${Status}' "${JAVA_PACKAGE}" 2>/dev/null || true)"
-            [[ "$status" != "install ok installed" ]] \
-                || die "${JAVA_PACKAGE} est installé mais ${JAVA_PATH} est absent : réparation manuelle requise, aucune installation lancée."
-            sudo /usr/bin/apt-get install -y -qq "${apt_lock[@]}" "${JAVA_PACKAGE}"
+    [[ -d "${JAVA_PATH}" ]] && return 0
+    local fallback
+    for fallback in 25 21 17; do
+        [[ "$fallback" != "$wanted" ]] || continue
+        jdk_set_layout "$fallback"
+        if [[ -d "${JAVA_PATH}" ]]; then
+            log "JDK ${wanted} absent : repli sur le JDK ${fallback} déjà installé (${JAVA_PATH})."
+            return 0
         fi
-    fi
-    [[ -d "${JAVA_PATH}" ]] || die "Java non installé"
+    done
+    jdk_set_layout "$wanted"
+    die "Java absent : aucun JDK installé (JDK ${wanted} demandé introuvable). Lancer l'installateur install.sh en root pour installer Java."
 }
 
 update_game_server() {
@@ -421,8 +419,7 @@ update_self() {
 }
 
 # Filet de sécurité : entre stop_server et le redémarrage final, TOUT échec
-# (verrou apt encore tenu après les 300 s, conflit dpkg, steamcmd injoignable,
-# `die "Java non installé"`) faisait sortir le script sous `set -e` — serveur
+# (steamcmd injoignable, Java absent…) faisait sortir le script sous `set -e` — serveur
 # arrêté, aucun message Discord, et personne pour le relancer avant le timer du
 # lendemain. On relance donc systématiquement le serveur avant de propager
 # l'erreur, et on prévient.

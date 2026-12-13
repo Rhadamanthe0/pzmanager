@@ -70,11 +70,21 @@ the install on mismatch. This checks the OS package runtime, not necessarily the
 server JVM: the game launches `PZ_INSTALL_DIR/jre64/bin/java`, bundled or linked
 by `linkJvm.sh`. Offline Writing cleanup chooses a separate compatible JDK; see
 [Writing requirements](WRITING_TEXT_ONLY.md). Overrides in `.env`: `JAVA_VERSION` (17–25) and
-`PZ_JDK_SOURCE` (`debian`|`temurin`); the sudoers template already permits the
-three `apt-get install … openjdk-{25,21,17}-jre-headless` lines the fallback
-can pick. Temurin is pinned to `temurin-25-jre` only (no wildcard: a wildcard
-would allow apt option injection as root). Maintenance never upgrades system
-packages; the host's nightly `apt-get update` and `dist-upgrade` do that.
+`PZ_JDK_SOURCE` (`debian`|`temurin`). Java is installed only by the installer
+run as root. Maintenance never installs Java and never upgrades system
+packages; the host's nightly `apt-get update` and `dist-upgrade` do that,
+and they update Java too.
+
+**Existing installation**: `install.sh --existing <commit 40 hex>` (run as
+root, fetched outside the game account's home) clones the pinned commit —
+verified as an ancestor of `origin/main` before anything changes — stages
+the root scripts under `/usr/local/libexec/pzmanager`, installs and verifies
+the Java package selected from the existing `.env`, and rewrites the
+sudoers file with the single reboot rule. See
+[Troubleshooting](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`:
+the staged tree is fully replaced, so removed or renamed helpers disappear
+from `/usr/local/libexec/pzmanager` instead of lingering there.
 
 ---
 
@@ -91,11 +101,11 @@ packages; the host's nightly `apt-get update` and `dist-upgrade` do that.
 
 ### sudo Permissions
 
-**File**: `/etc/sudoers.d/<PZ_USER>` (generated from template with actual username and paths)
+**File**: `/etc/sudoers.d/<PZ_USER>` (generated from template with the actual username)
 
-The [sudoers template](../data/setupTemplates/pzuser-sudoers) defines the exact
-NOPASSWD commands for package maintenance, read-only backup of this file and
-reboot. Installation substitutes the configured username and paths.
+The [sudoers template](../data/setupTemplates/pzuser-sudoers) defines a single
+NOPASSWD command: `/sbin/reboot`. Installation substitutes the configured
+username.
 
 ---
 
@@ -316,7 +326,7 @@ direct backup shares this deadline; it has no separate 2400-second timeout.
 
 **Steps**:
 1. Server shutdown with warnings (30min default)
-2. Java check: installs the requested JDK only when it is missing; refreshes APT lists only in that case (no system upgrade)
+2. Java check: verifies the requested JDK is present (fallback to an already-installed JDK; otherwise maintenance stops — it installs nothing, no system upgrade)
 3. PZ server update (SteamCMD)
 4. External complete backup (`fullBackup.sh` → Syncthing)
 5. Machine reboot (if `REBOOT_ON_MAINTENANCE=true`) or service restart
@@ -399,7 +409,7 @@ unchanged. See [ledger ownership and initialization](ARCHITECTURE.md#automation)
 │   │       └── common.sh             # Sourced by every script (env, logging, locks)
 │   │
 │   ├── setupTemplates/
-│   │   ├── pzuser-sudoers            # Sudo permissions
+│   │   ├── pzuser-sudoers            # Sudo permissions (reboot only)
 │   │   ├── zomboid.service           # Systemd service (server)
 │   │   ├── zomboid.socket            # Systemd socket (RCON)
 │   │   ├── zomboid_logger.service    # Systemd logger
@@ -425,7 +435,7 @@ unchanged. See [ledger ownership and initialization](ARCHITECTURE.md#automation)
 │   │   └── latest -> backup_2026-01-12_15h14m00s  (symlink)
 │   │
 │   └── fullBackups/                  # Off-site: one self-contained ZIP per backup
-│       └── 2026-01-12_04-30.zip      # config/ (ssh, systemd, data/scripts, .env, sudoers) + zomboid/ (Saves/db/Server/Lua)
+│       └── 2026-01-12_04-30.zip      # config/ (ssh, systemd, data/scripts, .env) + zomboid/ (Saves/db/Server/Lua)
 │
 ├── versionning/                      # Mod-list version tracking
 │   ├── sheetVersionning.sh           # Google Sheet sync (key read from .env)
@@ -522,7 +532,7 @@ the world name and manager paths are configured in [CONFIGURATION](CONFIGURATION
 
 **Restrictions**:
 - pzuser cannot `su` to root
-- Sudo commands strictly limited (see sudoers)
+- Only sudo command: `/sbin/reboot` (see sudoers)
 - Service runs in user mode (not root)
 - No access to sensitive system files
 

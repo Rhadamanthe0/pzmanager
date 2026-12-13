@@ -33,6 +33,18 @@ For multiple servers, use a custom username:
 curl -fsSL ... | sudo PZ_USER=pzuser42 bash
 ```
 
+**Existing installation**: refresh the root scripts, Java and sudoers from a
+pinned commit instead — fetch the installer outside the game account's home,
+then run it as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rhadamanthe0/pzmanager/<commit-40-hex>/data/scripts/install.sh -o /root/pzmanager-install.sh
+sudo PZ_USER=pzuser42 bash /root/pzmanager-install.sh --existing <commit-40-hex>
+```
+
+See [existing installation](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`.
+
 <details>
 <summary>Manual installation (advanced)</summary>
 
@@ -110,7 +122,7 @@ DISCORD_WEBHOOK="https://discord.com/api/webhooks/..."
 | Mod & server check | Every 5 min | Auto-maintenance if mod or server updates detected |
 | Memory check | Every ~30 s | Restart at 18 GiB total service RAM or when the heap fills up |
 | Backup | Hourly (:14) | Hardlinked snapshots; [retention settings](CONFIGURATION.md#backups) |
-| Maintenance | Daily 4:30 AM | Updates + full backup + reboot/restart |
+| Maintenance | Daily 4:30 AM | Game update + full backup + reboot/restart |
 | Whitelist dates | Daily 00:00 | Init creation dates for purge |
 
 View timers: `systemctl --user list-timers`

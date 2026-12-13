@@ -6,6 +6,9 @@
 # PZ_USER) par execution shell ; parsing declaratif via lib/env_parse.sh.
 # Crée l'utilisateur, installe les paquets requis et configure le pare-feu.
 # Usage: sudo ./setupSystem.sh [nom_utilisateur] [chemin_du_.env]
+# Usage étroit (install.sh --existing) : sudo ./setupSystem.sh --sudoers-only <nom_utilisateur>
+#   Réécrit uniquement /etc/sudoers.d/<utilisateur> depuis le modèle ; aucun
+#   compte, paquet, pare-feu ni modification de PATH sur une installation existante.
 # Par défaut, l'utilisateur est "pzuser" et le .env est cherché dans son home.
 # Le 2e argument sert à l'installateur, qui prépare le .env dans un dossier
 # temporaire AVANT que le home ne soit peuplé.
@@ -27,6 +30,12 @@ if [[ "${EUID:-0}" -eq 0 ]]; then
     unset _trusted
 fi
 SETUP_MANAGER_ROOT=""
+SETUP_SUDOERS_ONLY=""
+if [[ "${1:-}" == --sudoers-only ]]; then
+    SETUP_SUDOERS_ONLY=1
+    shift
+    [[ -n "${1:-}" ]] || { echo "[ERROR] --sudoers-only requiert un nom d'utilisateur." >&2; exit 1; }
+fi
 if [[ "${1:-}" == --manager-root ]]; then
     [[ "${2:-}" == /* && "${2:-}" != *..* && "${2:-}" != *$'\n'* ]] \
         || { echo "[ERROR] Racine manager absolue requise." >&2; exit 1; }
@@ -353,7 +362,7 @@ install_sudoers() {
     # SCRIPT_DIR = data/scripts/install -> les templates sont sous data/setupTemplates
     local templates_dir="${SCRIPT_DIR}/../../setupTemplates"
     local template="${templates_dir}/pzuser-sudoers"
-    local dest="/etc/sudoers.d/${PZ_USER}"
+    local dest="${PZ_SUDOERS_DEST:-/etc/sudoers.d/${PZ_USER}}"
 
     if [[ ! -f "$template" ]]; then
         echo "[ERROR] Template sudoers introuvable: $template" >&2
@@ -407,6 +416,12 @@ main() {
 
     [[ "$PZ_GAME_USER" == "$PZ_MANAGER_USER" ]] \
         || { echo "[FATAL] Budget PZ partagé incompatible avec split multi-UID ; aucun compte modifié." >&2; exit 1; }
+
+    if [[ -n "${SETUP_SUDOERS_ONLY:-}" ]]; then
+        install_sudoers || exit 1
+        echo "=== Sudoers mis à jour pour $PZ_USER (mode --sudoers-only) ==="
+        return 0
+    fi
 
     create_user
     install_packages

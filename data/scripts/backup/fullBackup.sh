@@ -9,7 +9,7 @@
 # Contenu = UNIQUEMENT les données à valeur, PAS ce qui se reconstruit :
 #   config/   .ssh, units systemd --user, setupTemplates, data/scripts (SANS
 #             .venv/ __pycache__), le .env de la racine, versionning/ (ledger des
-#             versions de mods, gitignoré), /etc/sudoers.d/<user>
+#             versions de mods, gitignoré)
 #   zomboid/  le dernier snapshot de jeu (Saves/ db/ Server/ Lua/ = monde, joueurs,
 #             config serveur, données des mods), déréférencé depuis dataBackups/latest.
 #
@@ -121,11 +121,6 @@ stage_config() {
             die "rsync a échoué sur '$item' : sauvegarde hors-site incomplète, on n'écrase pas la rotation."
         fi
     done
-
-    # sudoers : lecture root en read-only, sortie redirigée par le shell user.
-    mkdir -p "${dst}/etc/sudoers.d"
-    sudo /bin/cat "/etc/sudoers.d/${PZ_USER}" > "${dst}/etc/sudoers.d/${PZ_USER}" 2>/dev/null \
-        || echo "Ignoré: /etc/sudoers.d/${PZ_USER}"
 
     # C6 : config attendue présente (au moins .env ou scripts) et staging non
     # vide : un ZIP sans config ni monde n'a aucune valeur de restauration.
