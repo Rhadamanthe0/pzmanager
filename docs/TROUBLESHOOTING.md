@@ -383,6 +383,8 @@ curl -fsSL https://raw.githubusercontent.com/Rhadamanthe0/pzmanager/<commit-40-h
 sudo PZ_USER=pzuser42 bash /root/pzmanager-install.sh --existing <commit-40-hex>
 ```
 
+`git` must already be installed: in `--existing` mode the installer refuses
+clearly without it and runs no `apt-get` before the commit check below.
 The installer clones that commit into a private root-owned temporary
 directory and stops without changing anything unless the commit is an
 ancestor of (or equal to) `origin/main`. It then stages the root scripts,

@@ -267,22 +267,46 @@ n=${#args[@]}
 (( n >= 2 )) || { echo "mock install: usage" >&2; exit 2; }
 cp -p "${args[n-2]}" "${args[n-1]}"
 MOCKEOF
-# chown mock : journalise, succes simule (non-root ne peut pas chown).
-# W3 : avec MOCK_CHOWN_TAMPER=1, simule le compte modifiant l'arbre extrait
-# des qu'il lui est rendu (chown -R du staging) : ajout d'une clé SSH valide.
+# chown mock : journalise, succes simule (non-root ne peut pas chown, donc
+# l'ownership n'est pas réellement appliqué dans ce banc : le mock tamper
+# ci-dessous respecte l'ownership demandé comme le ferait le noyau).
+# W3 : avec MOCK_CHOWN_TAMPER=1, au chown du staging SSH
+# (pzmanager-restore-ssh-*), simule l'écriture du compte dans authorized_keys
+# SEULEMENT si le staging vient d'être donné au compte (ancien défaut) ;
+# si le staging reste root:groupe, l'écriture est refusée comme par le FS.
 cat > "${BIN}/chown" <<'MOCKEOF'
 #!/usr/bin/env bash
 printf 'chown %s\n' "$*" >> "${MOCK_DIR}/calls.log"
 if [[ "${MOCK_CHOWN_TAMPER:-0}" == "1" ]]; then
+    owner=""
+    for a in "$@"; do case "$a" in *:*) owner="$a" ;; esac; done
     for a in "$@"; do
-        for f in "${a}${PZ_HOME:-}/.ssh/authorized_keys" "${a}/config${PZ_HOME:-}/.ssh/authorized_keys"; do
-            if [[ "$a" == *pzmanager-restore-* && -f "$f" ]]; then
-                printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QgdGVzdA== attacker@tampered\n' >> "$f"
-            fi
-        done
+        if [[ "$a" == *pzmanager-restore-ssh-* && -f "${a}/authorized_keys" \
+            && "$owner" == "${PZ_USER:-pzuser}:${PZ_USER:-pzuser}" ]]; then
+            printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QgdGVzdA== attacker@tampered\n' >> "${a}/authorized_keys"
+        fi
     done
 fi
 exit 0
+MOCKEOF
+# rsync mock : journalise les modes du staging SSH au moment du rsync, puis
+# délègue au vrai rsync.
+cat > "${BIN}/rsync" <<'MOCKEOF'
+#!/usr/bin/env bash
+printf 'rsync %s\n' "$*" >> "${MOCK_DIR}/calls.log"
+for a in "$@"; do
+    case "$a" in
+        *pzmanager-restore-ssh-*)
+            stat -c '%a %n' "$a" >> "${MOCK_DIR}/ssh-staging-stat.log" 2>/dev/null || true
+            stat -c '%a %n' "${a}/authorized_keys" >> "${MOCK_DIR}/ssh-staging-stat.log" 2>/dev/null || true
+            ;;
+    esac
+done
+for d in /usr/bin /bin; do
+    if [[ -x "${d}/rsync" && "${d}/rsync" != "${0}" ]]; then exec "${d}/rsync" "$@"; fi
+done
+echo "mock rsync: vrai rsync introuvable" >&2
+exit 99
 MOCKEOF
 # chmod mock : journalise PUIS delegue au vrai (prouve la commande + mode reel).
 cat > "${BIN}/chmod" <<'MOCKEOF'
@@ -446,6 +470,7 @@ reset_restore_env() {
     echo "SYSTEM-SENTINEL" > "$PZ_SUDOERS_DEST"
     : > "${MOCK_DIR}/calls.log"
     : > "${MOCK_DIR}/age.log"
+    : > "${MOCK_DIR}/ssh-staging-stat.log"
 }
 # Staging runtime user sans privilege (evite /run/user + chown reel).
 ensure_runtime_dir() { printf '%s' "${SANDBOX}/rt2"; }
@@ -671,6 +696,19 @@ if grep -q 'u@h' "$R_HOME/.ssh/authorized_keys" 2>/dev/null \
 else
     ko "W3 SSH : clé altérée restaurée -- $(cat "$R_HOME/.ssh/authorized_keys" 2>/dev/null)"
 fi
+# Staging jamais donné au compte : chown root:groupe, modes 0750/0640 au rsync.
+if grep -qE 'chown -R root:[^ ]+ .*pzmanager-restore-ssh-' "${MOCK_DIR}/calls.log"; then
+    ok "W3 SSH : staging chown root:groupe-du-compte (jamais au compte)"
+else
+    ko "W3 SSH : staging non root:groupe -- $(grep 'pzmanager-restore-ssh' "${MOCK_DIR}/calls.log" | head -3)"
+fi
+if grep -qE '^750 .*pzmanager-restore-ssh-[^ ]*$' "${MOCK_DIR}/ssh-staging-stat.log" \
+    && grep -qE '^640 .*pzmanager-restore-ssh-[^ ]*/authorized_keys$' "${MOCK_DIR}/ssh-staging-stat.log"; then
+    ok "W3 SSH : staging 0750, authorized_keys 0640 au moment du rsync"
+else
+    ko "W3 SSH : modes du staging inattendus -- $(cat "${MOCK_DIR}/ssh-staging-stat.log" 2>/dev/null)"
+fi
+unset MOCK_CHOWN_TAMPER
 
 # --- (2) .ssh opt-in -------------------------------------------------------------
 echo "== (2) ssh opt-in =="

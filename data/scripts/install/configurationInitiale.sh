@@ -389,19 +389,31 @@ restore_ssh_opt_in() {
         return 0
     fi
     validate_ssh_tree "$src"
-    # Copie root en lecture seule depuis l'arbre privé, vers un staging
-    # appartenant au compte : le rsync final ne lit que ce staging, jamais
-    # un arbre que le compte peut modifier entre contrôle et copie.
-    local ssh_staging=""
+    # Copie root depuis l'arbre privé vers un staging JAMAIS inscriptible
+    # par le compte : propriétaire root, groupe du compte, dossiers 0750 et
+    # fichiers 0640 (lecture de groupe seule). Le compte ne peut donc pas
+    # réécrire authorized_keys entre le contrôle ci-dessus et la copie.
+    local ssh_staging="" ssh_group=""
     ssh_staging="$(mktemp -d /tmp/pzmanager-restore-ssh-XXXXXXXX)" \
         || die "Staging SSH de restauration impossible."
+    ssh_group="$(id -gn "$PZ_USER" 2>/dev/null || printf '%s' "$PZ_USER")"
     if ! cp -a -- "$src/." "$ssh_staging/" \
-        || ! chown -R "$PZ_USER:$PZ_USER" "$ssh_staging" \
-        || ! chmod 700 "$ssh_staging"; then
+        || ! chown -R "root:${ssh_group}" "$ssh_staging" \
+        || ! find "$ssh_staging" -type d -exec chmod 0750 {} + \
+        || ! find "$ssh_staging" -type f -exec chmod 0640 {} +; then
         rm -rf -- "$ssh_staging"
         die "Copie SSH privée de restauration impossible."
     fi
-    restore_directory "$ssh_staging" "$PZ_HOME/.ssh" "$PZ_USER"
+    # Revalidation sur le staging, encore sous contrôle root, juste avant
+    # la copie : tout contenu introduit malgré les droits est refusé ici.
+    validate_ssh_tree "$ssh_staging"
+    # Le rsync du compte lit le staging en lecture seule (groupe) ;
+    # --no-owner/--no-group évite qu'il tente de préserver l'ownership root.
+    sudo -u "$PZ_USER" mkdir -p "$PZ_HOME/.ssh"
+    if ! sudo -u "$PZ_USER" rsync -a --no-owner --no-group "$ssh_staging/" "$PZ_HOME/.ssh/"; then
+        rm -rf -- "$ssh_staging"
+        die "Copie SSH vers le compte impossible."
+    fi
     rm -rf -- "$ssh_staging"
     if [[ -d "$PZ_HOME/.ssh" ]]; then
         as_manager chmod 700 "$PZ_HOME/.ssh"
@@ -705,9 +717,10 @@ restore_backup() {
     # seule identité, et le .env restauré n'est jamais sourcé par root.
     restore_zomboid_data "$cfg_root" "$game_root"
 
-    # SSH : contrôle et copie privés AVANT de rendre l'arbre au compte. Après
-    # le chown, le compte peut modifier l'arbre : plus aucun contrôle ni
-    # copie root ne doit le lire ensuite.
+    # SSH : contrôle et copie privés AVANT de rendre l'arbre au compte,
+    # depuis un staging root:groupe en lecture seule pour le compte (jamais
+    # inscriptible par lui). Après le chown, plus aucun contrôle ni copie
+    # root ne lit l'arbre rendu au compte.
     restore_ssh_opt_in "$cfg_root"
 
     # Les copies vers le home se font sans privilège, y compris pour des

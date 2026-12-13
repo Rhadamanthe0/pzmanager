@@ -83,7 +83,8 @@ the Java package selected from the existing `.env`, and rewrites the
 sudoers file with the single reboot rule. See
 [Troubleshooting](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
 Rerun it after every change to `data/scripts/` or `data/setupTemplates/`:
-the staged copies are snapshots.
+the staged tree is fully replaced, so removed or renamed helpers disappear
+from `/usr/local/libexec/pzmanager` instead of lingering there.
 
 ---
 

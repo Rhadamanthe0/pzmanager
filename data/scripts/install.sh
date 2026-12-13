@@ -100,6 +100,13 @@ check_dependencies() {
     done
 }
 
+# Mode --existing : aucune écriture système avant la vérification du commit.
+# git doit déjà être présent (refus clair sinon) ; curl n'est jamais exigé.
+check_dependencies_existing() {
+    command -v git &>/dev/null \
+        || error "git introuvable : installer git en root (apt-get install git), puis relancer install.sh --existing <commit> ; aucun changement effectué."
+}
+
 clone_repo() {
     log "Cloning pzmanager..."
     TMP_DIR="$(mktemp -d /tmp/pzmanager-install-XXXXXXXX)"
@@ -205,11 +212,42 @@ stage_root_helpers() {
         [[ -z "$(find "${LIBEXEC_DIR}/data" \( -type l -o ! -uid 0 -o -perm /0022 \) -print -quit)" ]] \
             || error "Arbre libexec préexistant non fiable."
     fi
-    install -d -m 0755 "${LIBEXEC_DIR}/data"
-    # Les anciennes copies partielles ne sont plus exécutées.
-    cp -a "${src_root}/data/scripts" "${src_root}/data/setupTemplates" "${LIBEXEC_DIR}/data/"
-    chown -R root:root "${LIBEXEC_DIR}/data"
-    chmod -R u+rwX,go+rX,go-w "${LIBEXEC_DIR}/data"
+    install -d -m 0755 "${LIBEXEC_DIR}"
+    # Remplacement complet, jamais une fusion : un helper supprimé ou
+    # renommé dans ce commit ne doit pas rester exécutable en root depuis
+    # l'ancien arbre. Le nouvel arbre est construit et contrôlé dans un
+    # staging voisin, puis permuté avec l'ancien (gardé en repli jusqu'au
+    # succès du second renommage). Tout échec avant la permutation laisse
+    # l'ancien arbre intact.
+    local staging="" backup=""
+    staging="$(mktemp -d "${LIBEXEC_DIR}/.data-staging-XXXXXXXX")" \
+        || error "Staging libexec impossible ; ancien arbre intact."
+    if ! cp -a "${src_root}/data/scripts" "${src_root}/data/setupTemplates" "${staging}/" \
+        || ! chown -R root:root "${staging}" \
+        || ! chmod -R u+rwX,go+rX,go-w "${staging}" \
+        || [[ -n "$(find "${staging}" \( -type l -o ! -uid 0 -o -perm /0022 \) -print -quit)" ]]; then
+        rm -rf -- "${staging}"
+        error "Construction du staging libexec refusée ; ancien arbre intact."
+    fi
+    if [[ -e "${LIBEXEC_DIR}/data" || -L "${LIBEXEC_DIR}/data" ]]; then
+        backup="$(mktemp -du "${LIBEXEC_DIR}/.data-old-XXXXXXXX")" \
+            || { rm -rf -- "${staging}"; error "Repli libexec impossible ; ancien arbre intact."; }
+        mv -- "${LIBEXEC_DIR}/data" "${backup}" \
+            || { rm -rf -- "${staging}"; error "Permutation libexec impossible ; ancien arbre intact."; }
+    fi
+    # Fenêtre courte entre les deux renommages, NON atomique : data est
+    # absent pendant ce laps. Aucun helper ne doit être lancé dans cet
+    # intervalle — l'installateur tient tout le processus, sans concurrence.
+    if ! mv -- "${staging}" "${LIBEXEC_DIR}/data"; then
+        if [[ -n "${backup}" ]]; then
+            mv -- "${backup}" "${LIBEXEC_DIR}/data" \
+                || error "Échec de la permutation libexec ET restauration de l'ancien arbre impossible : ancien arbre en ${backup} (restaurer par mv ${backup} ${LIBEXEC_DIR}/data)."
+        fi
+        error "Permutation du staging libexec impossible ; ancien arbre restauré."
+    fi
+    if [[ -n "${backup}" ]]; then
+        rm -rf -- "${backup}" || warn "Nettoyage du repli libexec impossible : ${backup}"
+    fi
     if [[ -d "${LIBEXEC_DIR}/install" && ! -L "${LIBEXEC_DIR}/install" ]]; then
         rm -rf -- "${LIBEXEC_DIR}/install"
     fi
@@ -290,7 +328,7 @@ main() {
     check_root
     if [[ -n "${EXISTING_COMMIT}" ]]; then
         check_os
-        check_dependencies
+        check_dependencies_existing
         run_existing_installation
         return 0
     fi

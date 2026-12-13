@@ -105,6 +105,49 @@ else
     ko "sans --existing : rc=$rc sortie=$out"
 fi
 
+# --- (1b) dépendances --existing : git requis sans apt-get, curl jamais exigé ----
+echo "== (1b) dépendances --existing =="
+DEPBIN="${SANDBOX}/depbin"; GITBIN="${SANDBOX}/gitbin"
+mkdir -p "$DEPBIN" "$GITBIN"
+cat > "$DEPBIN/apt-get" <<'MOCKEOF'
+#!/usr/bin/env bash
+printf 'apt-get %s\n' "$*" >> "${APT_CALLS:?}"
+exit 0
+MOCKEOF
+cat > "$GITBIN/git" <<'MOCKEOF'
+#!/usr/bin/env bash
+exit 0
+MOCKEOF
+chmod +x "$DEPBIN/apt-get" "$GITBIN/git"
+export APT_CALLS="${SANDBOX}/apt-calls.log"
+# git absent : refus clair, aucun apt-get journalisé.
+: > "$APT_CALLS"
+set +e
+out="$(env PATH="$DEPBIN" APT_CALLS="$APT_CALLS" /bin/bash -c 'source "$1"; check_dependencies_existing' _ "$INSTALL" 2>&1)"; rc=$?
+set -e
+if [[ "$rc" != 0 ]] && grep -q 'git introuvable' <<<"$out" && grep -q 'aucun changement' <<<"$out" && [[ ! -s "$APT_CALLS" ]]; then
+    ok "git absent en --existing : refus clair, zéro apt-get"
+else
+    ko "git absent en --existing : rc=$rc apt=[$(cat "$APT_CALLS")] sortie=$out"
+fi
+# git présent, curl absent de tout le PATH : aucune installation de curl.
+: > "$APT_CALLS"
+set +e
+out="$(env PATH="$GITBIN:$DEPBIN" APT_CALLS="$APT_CALLS" /bin/bash -c 'source "$1"; check_dependencies_existing' _ "$INSTALL" 2>&1)"; rc=$?
+set -e
+if [[ "$rc" == 0 ]] && [[ ! -s "$APT_CALLS" ]]; then
+    ok "git présent et curl absent : pas d'installation de curl, aucun apt-get"
+else
+    ko "git présent/curl absent : rc=$rc apt=[$(cat "$APT_CALLS")] sortie=$out"
+fi
+# Branche --existing de main : jamais check_dependencies (apt) avant le commit.
+if awk '/if \[\[ -n "\$\{EXISTING_COMMIT\}" \]\]; then/,/return 0/' "$INSTALL" | grep -q 'check_dependencies_existing' \
+    && ! awk '/if \[\[ -n "\$\{EXISTING_COMMIT\}" \]\]; then/,/return 0/' "$INSTALL" | grep -qE 'check_dependencies[^_]'; then
+    ok "main --existing : check_dependencies_existing seul (aucun apt avant vérification du commit)"
+else
+    ko "main --existing : dépendances apt avant vérification du commit"
+fi
+
 # --- (3) chaîne complète (root + chemins fiables requis) --------------------------
 echo "== (3) chaîne complète --existing =="
 FULLCHAIN=1; SKIP_REASON=""
@@ -198,7 +241,7 @@ EOF
     run_existing() {
         set +e
         env PATH="$BIN:$PATH" PZ_USER=pzuser42 PZ_LIBEXEC_DIR="$LIBEXEC" \
-            PZ_SUDOERS_DEST="$SUDO_DEST" CLONE_FIXTURE="$FIX" \
+            PZ_SUDOERS_DEST="$SUDO_DEST" CLONE_FIXTURE="${MOCK_CLONE_FIXTURE:-$FIX}" \
             MOCK_LOG="${SANDBOX}/calls.log" MOCK_ON_MAIN="${MOCK_ON_MAIN:-1}" \
             MOCK_APT_AVAILABLE="${MOCK_APT_AVAILABLE:-}" \
             bash "$COPY" --existing "$SHA40" > "${SANDBOX}/out.log" 2>&1
@@ -224,6 +267,43 @@ EOF
         ok "nominal debian : clone ancré, scripts stagés (pas le piège du home), Java installé, sudoers reboot seul, home intact"
     else
         ko "nominal debian : rc=$rc"; cat "${SANDBOX}/calls.log"; cat "${SANDBOX}/out.log"; cat "$SUDO_DEST" 2>/dev/null
+    fi
+
+    # Permutation A→B : un helper présent dans A mais absent de B disparaît
+    # de l'arbre stagé (jamais de fusion), sans réinitialiser LIBEXEC_DIR.
+    printf '#!/usr/bin/env bash\necho obsolete\n' > "${LIBEXEC}/data/scripts/install/obsolete-helper.sh"
+    printf 'marker-a\n' > "${LIBEXEC}/data/scripts/marker-a.txt"
+    cp -a "$FIX" "${SANDBOX}/clone-fixture-b"
+    : > "${SANDBOX}/calls.log"
+    printf 'pzuser42 ALL=(ALL) NOPASSWD: ALL\n' > "$SUDO_DEST"
+    export MOCK_ON_MAIN=1 MOCK_APT_AVAILABLE="openjdk-25-jre-headless" MOCK_CLONE_FIXTURE="${SANDBOX}/clone-fixture-b"
+    rc="$(run_existing)"
+    unset MOCK_CLONE_FIXTURE
+    if [[ "$rc" == 0 ]] \
+        && [[ ! -e "${LIBEXEC}/data/scripts/install/obsolete-helper.sh" ]] \
+        && [[ ! -e "${LIBEXEC}/data/scripts/marker-a.txt" ]] \
+        && [[ -f "${LIBEXEC}/data/scripts/install/setupSystem.sh" ]] \
+        && [[ -z "$(find "$LIBEXEC" -maxdepth 1 -name '.data-*' -print -quit)" ]]; then
+        ok "permutation A→B : helper obsolète retiré, arbre B complet, aucun repli résiduel"
+    else
+        ko "permutation A→B : rc=$rc"; cat "${SANDBOX}/calls.log"; cat "${SANDBOX}/out.log"; ls -R "$LIBEXEC" | head -n 30
+    fi
+
+    # Échec de copie du staging (fixture sans setupTemplates) : ancien arbre intact.
+    printf 'marker-b\n' > "${LIBEXEC}/data/scripts/marker-b.txt"
+    mkdir -p "${SANDBOX}/clone-fixture-broken/data"
+    cp -a "$FIX/data/scripts" "${SANDBOX}/clone-fixture-broken/data/scripts"
+    : > "${SANDBOX}/calls.log"
+    export MOCK_ON_MAIN=1 MOCK_APT_AVAILABLE="openjdk-25-jre-headless" MOCK_CLONE_FIXTURE="${SANDBOX}/clone-fixture-broken"
+    rc="$(run_existing)"
+    unset MOCK_CLONE_FIXTURE
+    if [[ "$rc" != 0 ]] \
+        && [[ "$(cat "${LIBEXEC}/data/scripts/marker-b.txt" 2>/dev/null)" == marker-b ]] \
+        && [[ -f "${LIBEXEC}/data/scripts/install/setupSystem.sh" ]] \
+        && [[ -z "$(find "$LIBEXEC" -maxdepth 1 -name '.data-*' -print -quit)" ]]; then
+        ok "échec de copie du staging : ancien arbre libexec intact, aucun résidu"
+    else
+        ko "échec de copie du staging : rc=$rc"; cat "${SANDBOX}/calls.log"; cat "${SANDBOX}/out.log"; ls "$LIBEXEC"
     fi
 
     reset_case debian 25
