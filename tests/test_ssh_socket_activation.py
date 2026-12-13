@@ -23,6 +23,7 @@ class SocketActivation(unittest.TestCase):
     def test_native_pid1_authority_and_exclusion(self):
         # All guards and resource checks precede the first privileged write.
         self.assertEqual(os.geteuid(),0,'native test requires root on the disposable hosted VM')
+        self.assertTrue(os.environ.get('TMPDIR'),'NON VÉRIFIÉ: run-isolated TMPDIR required')
         self.assertEqual(Path('/proc/1/comm').read_text().strip(),'systemd','NON VÉRIFIÉ: no native systemd PID1')
         for tool in ('busctl','systemctl','ssh-keygen','sleep'):
             self.assertIsNotNone(shutil.which(tool),'NON VÉRIFIÉ: missing preinstalled '+tool)
