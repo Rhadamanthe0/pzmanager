@@ -389,12 +389,67 @@ restore_ssh_opt_in() {
         return 0
     fi
     validate_ssh_tree "$src"
-    restore_directory "$src" "$PZ_HOME/.ssh" "$PZ_USER"
+    # Copie root en lecture seule depuis l'arbre privé, vers un staging
+    # appartenant au compte : le rsync final ne lit que ce staging, jamais
+    # un arbre que le compte peut modifier entre contrôle et copie.
+    local ssh_staging=""
+    ssh_staging="$(mktemp -d /tmp/pzmanager-restore-ssh-XXXXXXXX)" \
+        || die "Staging SSH de restauration impossible."
+    if ! cp -a -- "$src/." "$ssh_staging/" \
+        || ! chown -R "$PZ_USER:$PZ_USER" "$ssh_staging" \
+        || ! chmod 700 "$ssh_staging"; then
+        rm -rf -- "$ssh_staging"
+        die "Copie SSH privée de restauration impossible."
+    fi
+    restore_directory "$ssh_staging" "$PZ_HOME/.ssh" "$PZ_USER"
+    rm -rf -- "$ssh_staging"
     if [[ -d "$PZ_HOME/.ssh" ]]; then
         as_manager chmod 700 "$PZ_HOME/.ssh"
         as_manager chmod 600 "$PZ_HOME/.ssh"/* 2>/dev/null || true
     fi
     echo "[INFO] .ssh restauré et validé."
+}
+
+# Snapshot d'une archive dans le staging privé root (fail-closed).
+# O_NOFOLLOW : un échange par un lien ou un fichier non régulier échoue au
+# lieu d'être suivi. Tout le reste de la restauration ne lit que ce snapshot :
+# un remplacement de l'original entre validation et extraction est sans effet.
+snapshot_restore_archive() {
+    python3 - "$1" "$2" <<'PYEOF' || die "Copie privée de l'archive impossible (lien ou fichier non régulier refusé) : rien n'est restauré."
+import os, stat, sys
+src, dst = sys.argv[1], sys.argv[2]
+fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError("archive non régulière")
+    out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        while True:
+            data = os.read(fd, 262144)
+            if not data:
+                break
+            view = memoryview(data)
+            while view:
+                view = view[os.write(out, view):]
+    finally:
+        os.close(out)
+finally:
+    os.close(fd)
+PYEOF
+}
+
+# Refuse liens, fichiers spéciaux et modes setuid/setgid dans un arbre
+# extrait (config/ ET zomboid/, ancien format inclus), avant toute copie
+# privilégiée. Racine absente = rien à contrôler.
+refuse_irregular_restore_tree() {
+    local root="${1:-}"
+    [[ -n "$root" && -d "$root" ]] || return 0
+    if [[ -n "$(find "$root" ! -type d ! -type f -print -quit 2>/dev/null)" ]]; then
+        die "Arbre de restauration non régulier (lien ou fichier spécial) : aucun fichier restauré."
+    fi
+    if [[ -n "$(find "$root" -perm /6000 -print -quit 2>/dev/null)" ]]; then
+        die "Mode dangereux (setuid/setgid) dans l'arbre de restauration : aucun fichier restauré."
+    fi
 }
 
 # C16 : validation d'une archive de restauration AVANT extraction
@@ -593,18 +648,29 @@ restore_backup() {
     local cfg_root game_root="" tmp_extract=""
 
     if [[ -f "$backup_path" && "$backup_path" == *.zip ]]; then
-        # Nouveau format : UN seul ZIP (config/ + zomboid/). Validé AVANT
-        # extraction (C16), extrait vers un staging tmp (jamais vers /, /home,
-        # /etc directement), puis install contrôlée (voir validate ci-dessus).
-        validate_restore_archive "$backup_path"
+        # Nouveau format : UN seul ZIP (config/ + zomboid/). L'original est
+        # d'abord copié (O_NOFOLLOW, fichier régulier seul) dans le staging
+        # privé root créé ci-dessous : validation et extraction ne lisent
+        # que cette copie. Un remplacement de l'original entre les deux,
+        # par le compte qui peut écrire le dossier de l'archive, est sans
+        # effet. Extrait vers le staging tmp (jamais vers /, /home, /etc
+        # directement), puis install contrôlée (voir validate ci-dessus).
+        [[ ! -L "$backup_path" ]] \
+            || die "Archive de restauration symbolique refusée : rien n'est restauré."
         tmp_extract="$(mktemp -d /tmp/pzmanager-restore-XXXXXXXX)" || die "Staging de restauration impossible."
         trap 'rm -rf -- "${tmp_extract:-}" 2>/dev/null || true' RETURN EXIT
+        snapshot_restore_archive "$backup_path" "$tmp_extract/.archive.zip"
+        validate_restore_archive "$tmp_extract/.archive.zip"
         echo "Extraction de l'archive : $backup_path ..."
-        unzip -o -q "$backup_path" -d "$tmp_extract" || die "Extraction de restauration impossible."
+        unzip -o -q "$tmp_extract/.archive.zip" -d "$tmp_extract" || die "Extraction de restauration impossible."
         cfg_root="$tmp_extract/config"
         [[ -d "$tmp_extract/zomboid" ]] && game_root="$tmp_extract/zomboid"
     elif [[ -d "$backup_path" ]]; then
         # Ancien format : dossier fullBackups/<ts>/ (config en vrac + zip interne).
+        # Même discipline : refus du lien à la source, copie complète dans le
+        # staging privé root, et seul ce staging est contrôlé puis utilisé.
+        [[ ! -L "$backup_path" ]] \
+            || die "Dossier de restauration symbolique refusé : rien n'est restauré."
         tmp_extract="$(mktemp -d /tmp/pzmanager-restore-XXXXXXXX)" || die "Staging de restauration impossible."
         trap 'rm -rf -- "${tmp_extract:-}" 2>/dev/null || true' RETURN EXIT
         cp -a -- "$backup_path/." "$tmp_extract/" || die "Copie de restauration impossible."
@@ -616,10 +682,9 @@ restore_backup() {
         exit 1
     fi
 
-    # Aucun lien ni fichier spécial n'atteint les copies privilégiées.
-    if [[ -n "$(find "$cfg_root" ! -type d ! -type f -print -quit 2>/dev/null)" ]]; then
-        die "Arbre de restauration non régulier : aucun fichier restauré."
-    fi
+    # Aucun lien, fichier spécial ni mode setuid/setgid, dans config/ comme
+    # dans zomboid/, n'atteint les copies privilégiées ci-dessous.
+    refuse_irregular_restore_tree "$tmp_extract"
     echo "=== Restauration : $backup_path ==="
 
     if [[ "$RESTORE_SSH" == true && -d "$cfg_root$PZ_HOME/.ssh" ]]; then
@@ -627,14 +692,27 @@ restore_backup() {
     fi
     game_root="$(prepare_restore_game_source "$cfg_root" "$game_root")" \
         || die "Source de restauration refusée avant préparation des unités."
+    # L'extraction de l'ancien ZIP interne ajoute un arbre : même contrôle
+    # sur la source du jeu avant sa copie privilégiée.
+    refuse_irregular_restore_tree "$game_root"
     prepare_restore_units || die "Préflight restauration refusé avant mutation du monde."
     # Le métier doit réussir avant tout remplacement de code/configuration.
+    # Frontière de confiance : root ne fait que valider, extraire et copier
+    # (lecture seule) depuis le staging privé ; il n'exécute, ne source ni
+    # n'interprète aucun fichier de l'archive (scripts, .env, unités). Le
+    # métier exécuté est celui des helpers root stagés, agissant sous
+    # l'identité du compte ; les copies vers le home se font sous cette
+    # seule identité, et le .env restauré n'est jamais sourcé par root.
     restore_zomboid_data "$cfg_root" "$game_root"
+
+    # SSH : contrôle et copie privés AVANT de rendre l'arbre au compte. Après
+    # le chown, le compte peut modifier l'arbre : plus aucun contrôle ni
+    # copie root ne doit le lire ensuite.
+    restore_ssh_opt_in "$cfg_root"
 
     # Les copies vers le home se font sans privilège, y compris pour des
     # archives dont les fichiers ont des modes privés.
     chown -R "$PZ_USER:$PZ_USER" "$tmp_extract"
-    restore_ssh_opt_in "$cfg_root"
 
     refuse_systemd_units_from_backup "$cfg_root"
     install_systemd_services

@@ -343,6 +343,18 @@ root-owned, non-replaceable checkout, never a `sudo` script under the manager's
 writable home. Pass the full-backup ZIP (legacy directory backups are also
 accepted). SSH restoration requires explicit `--restore-ssh`; it is off by default.
 
+The archive is often stored in a folder the game account can modify, so
+restoration first copies it (symlink or non-regular source refused) into a
+private root-owned staging directory and validates and extracts only that
+copy: replacing the original during validation has no effect. The whole
+extracted tree (`config/` and `zomboid/`) is then refused if it contains a
+link, a special file, or setuid/setgid modes. SSH keys are validated and
+copied from that private staging before ownership is handed back to the
+manager account. Root never executes, sources, or interprets any file from
+the archive (scripts, `.env`, units): the code that runs is the staged
+root-owned helper, and copies into the home run under the manager's own
+identity.
+
 After installing the trusted helpers, replace `UTILISATEUR` with the manager account:
 
 ```bash

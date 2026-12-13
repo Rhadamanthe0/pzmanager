@@ -194,6 +194,12 @@ except Exception as e:
     print("mock unzip: archive invalide: %s" % e, file=sys.stderr)
     sys.exit(1)
 PYEOF
+        rc=$?
+        # W1 : le compte remplace l'archive ORIGINALE juste après validation.
+        if [[ "$rc" == 0 && -n "${MOCK_SWAP_ZIP:-}" && -n "${MOCK_SWAP_ORIGINAL:-}" && -n "${MOCK_SWAP_DONE:-}" && ! -e "$MOCK_SWAP_DONE" ]]; then
+            cp -f -- "$MOCK_SWAP_ZIP" "$MOCK_SWAP_ORIGINAL" && : > "$MOCK_SWAP_DONE"
+        fi
+        exit $rc
         ;;
     list)
         python3 - "$arch" <<'PYEOF'
@@ -262,9 +268,20 @@ n=${#args[@]}
 cp -p "${args[n-2]}" "${args[n-1]}"
 MOCKEOF
 # chown mock : journalise, succes simule (non-root ne peut pas chown).
+# W3 : avec MOCK_CHOWN_TAMPER=1, simule le compte modifiant l'arbre extrait
+# des qu'il lui est rendu (chown -R du staging) : ajout d'une clé SSH valide.
 cat > "${BIN}/chown" <<'MOCKEOF'
 #!/usr/bin/env bash
 printf 'chown %s\n' "$*" >> "${MOCK_DIR}/calls.log"
+if [[ "${MOCK_CHOWN_TAMPER:-0}" == "1" ]]; then
+    for a in "$@"; do
+        for f in "${a}${PZ_HOME:-}/.ssh/authorized_keys" "${a}/config${PZ_HOME:-}/.ssh/authorized_keys"; do
+            if [[ "$a" == *pzmanager-restore-* && -f "$f" ]]; then
+                printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRlc3QgdGVzdA== attacker@tampered\n' >> "$f"
+            fi
+        done
+    done
+fi
 exit 0
 MOCKEOF
 # chmod mock : journalise PUIS delegue au vrai (prouve la commande + mode reel).
@@ -530,6 +547,129 @@ w("zomboid/Server/servertest.ini", "ini\n")
     fi
 else
     ko "sudoers : fonctions refuse_sudoers_from_backup/install_sudoers absentes"
+fi
+
+# --- (1b) archive modifiable par le compte (W1-W3) --------------------------------
+echo "== (1b) archive modifiable =="
+# W1 : remplacement de l'archive originale entre validation et extraction
+# (mock unzip : swap apres -t). Apres correction, validation/extraction ne
+# lisent que le snapshot prive : le monde restaure est celui de l'original.
+reset_restore_env
+A_GOOD="${SANDBOX}/a-good-swap.zip"
+make_zip "$A_GOOD" "$GOOD_SPEC"
+A_EVIL="${SANDBOX}/a-evil-swap.zip"
+make_zip "$A_EVIL" '
+w("zomboid/Saves/Multiplayer/world/player.bin", "evil-swapped\n")
+import sqlite3
+connection = sqlite3.connect(":memory:")
+connection.execute("CREATE TABLE whitelist (username TEXT)")
+connection.execute("INSERT INTO whitelist VALUES (?)", ("test",))
+w("zomboid/db/servertest.db", connection.serialize())
+connection.close()
+w("zomboid/Server/servertest.ini", "ini\n")
+'
+export MOCK_SWAP_ZIP="$A_EVIL" MOCK_SWAP_ORIGINAL="$A_GOOD" MOCK_SWAP_DONE="${SANDBOX}/swapped"
+if run_restore "$A_GOOD" --restore-ssh; then
+    ok "W1 swap pendant validation : restore nominal exit 0"
+else
+    ko "W1 swap pendant validation : restore exit != 0"; sed 's/^/  [out] /' "${SANDBOX}/r-out.log" || true
+fi
+unset MOCK_SWAP_ZIP MOCK_SWAP_ORIGINAL MOCK_SWAP_DONE
+if [[ "$(cat "$R_WORLD/Saves/Multiplayer/world/player.bin" 2>/dev/null)" == world ]]; then
+    ok "W1 : monde restaure depuis le snapshot prive (pas l'archive remplacée)"
+else
+    ko "W1 : contenu remplace restaure -- $(cat "$R_WORLD/Saves/Multiplayer/world/player.bin" 2>/dev/null)"
+fi
+
+# W1 source : archive ZIP symbolique refusee avant extraction.
+reset_restore_env
+make_zip "${SANDBOX}/a-link-target.zip" "$GOOD_SPEC"
+ln -s "${SANDBOX}/a-link-target.zip" "${SANDBOX}/a-link.zip"
+if run_restore "${SANDBOX}/a-link.zip" --force; then
+    ko "W1 archive symbolique : restauree a tort"
+elif grep -q 'symbolique refusée' "${SANDBOX}/r-out.log" && [[ ! -e "$R_WORLD/Saves" ]]; then
+    ok "W1 archive symbolique : refusee, aucun monde restaure"
+else
+    ko "W1 archive symbolique : refus sans preuve"; cat "${SANDBOX}/r-out.log"
+fi
+
+# W1 ancien format : dossier symbolique refuse avant copie.
+reset_restore_env
+legacy_real="${SANDBOX}/legacy-real"
+mkdir -p "$legacy_real$PZ_HOME"
+LEGACY="$legacy_real" PHOME="$PZ_HOME" python3 - <<'PYLEGACY'
+import os, sqlite3, zipfile
+from pathlib import Path
+root = Path(os.environ['LEGACY'] + os.environ['PHOME'])
+connection = sqlite3.connect(':memory:')
+connection.execute('CREATE TABLE whitelist (username TEXT)')
+with zipfile.ZipFile(root / 'Zomboid_Latest_Full.zip', 'w') as z:
+    z.writestr('latest/Saves/Multiplayer/world/player.bin', 'old-format\n')
+    z.writestr('latest/db/servertest.db', connection.serialize())
+    z.writestr('latest/Server/servertest.ini', 'ini\n')
+PYLEGACY
+ln -s "$legacy_real" "${SANDBOX}/legacy-link"
+if run_restore "${SANDBOX}/legacy-link" --force; then
+    ko "W1 dossier symbolique (ancien format) : restaure a tort"
+elif grep -q 'symbolique refusé' "${SANDBOX}/r-out.log" && [[ ! -e "$R_WORLD/Saves" ]]; then
+    ok "W1 dossier symbolique (ancien format) : refuse, aucun monde restaure"
+else
+    ko "W1 dossier symbolique : refus sans preuve"; cat "${SANDBOX}/r-out.log"
+fi
+rm -rf "$legacy_real" "${SANDBOX}/legacy-link"
+
+# W2 : symlink dans zomboid/ refuse ; scan direct de tout l'arbre extrait.
+reset_restore_env
+A_SYMLINK="${SANDBOX}/a-zomboid-link.zip"
+make_zip "$A_SYMLINK" '
+sym("zomboid/Saves/evil-link", "/etc/passwd")
+w("zomboid/Saves/Multiplayer/world/player.bin", "world\n")
+'
+if run_restore "$A_SYMLINK" --force; then
+    ko "W2 symlink zomboid : restaure a tort"
+elif [[ ! -e "$R_WORLD/Saves/Multiplayer/world/player.bin" ]]; then
+    ok "W2 symlink zomboid : refuse, monde non restaure"
+else
+    ko "W2 symlink zomboid : monde restaure malgre le refus"
+fi
+tree="${SANDBOX}/wtree"; mkdir -p "$tree/zomboid/sub" "$tree/config"
+printf x > "$tree/zomboid/sub/file.txt"
+ln -s /etc/passwd "$tree/zomboid/sub/link"
+set +e; ( refuse_irregular_restore_tree "$tree" ) >/dev/null 2>&1; rc=$?; set -e
+[[ "$rc" != 0 ]] && ok "W2 scan arbre entier : symlink sous zomboid refuse" \
+    || ko "W2 scan arbre entier : symlink passe"
+rm "$tree/zomboid/sub/link"
+printf x > "$tree/zomboid/sub/setuid.bin"; chmod 4755 "$tree/zomboid/sub/setuid.bin" 2>/dev/null || true
+if [[ "$(stat -c %a "$tree/zomboid/sub/setuid.bin")" == 4755 ]]; then
+    set +e; ( refuse_irregular_restore_tree "$tree" ) >/dev/null 2>&1; rc=$?; set -e
+    [[ "$rc" != 0 ]] && ok "W2 scan arbre entier : mode setuid refuse" \
+        || ko "W2 scan arbre entier : setuid passe"
+else
+    echo "[SKIP] W2 setuid : FS du sandbox sans bits setuid"
+fi
+set +e; ( refuse_irregular_restore_tree "$tree" ) >/dev/null 2>&1; rc=$?; set -e
+rm -f "$tree/zomboid/sub/setuid.bin"
+set +e; ( refuse_irregular_restore_tree "$tree" ) >/dev/null 2>&1; rc=$?; set -e
+[[ "$rc" == 0 ]] && ok "W2 scan arbre entier : arbre régulier accepte" \
+    || ko "W2 scan arbre entier : arbre régulier refuse a tort"
+
+# W3 : modification du .ssh apres rendu de l'arbre au compte (mock chown).
+# Apres correction, la copie SSH est faite depuis le staging privé AVANT le
+# chown : la clé ajoutée après coup ne peut pas entrer dans la restauration.
+reset_restore_env
+make_zip "${SANDBOX}/a-ssh-tamper.zip" "$GOOD_SPEC"
+export MOCK_CHOWN_TAMPER=1
+if run_restore "${SANDBOX}/a-ssh-tamper.zip" --restore-ssh; then
+    ok "W3 SSH : restore nominal exit 0 malgré l'altération après chown"
+else
+    ko "W3 SSH : restore exit != 0"; sed 's/^/  [out] /' "${SANDBOX}/r-out.log" || true
+fi
+unset MOCK_CHOWN_TAMPER
+if grep -q 'u@h' "$R_HOME/.ssh/authorized_keys" 2>/dev/null \
+    && ! grep -q 'attacker@tampered' "$R_HOME/.ssh/authorized_keys" 2>/dev/null; then
+    ok "W3 SSH : seule la clé de l'archive (snapshot privé) est restaurée"
+else
+    ko "W3 SSH : clé altérée restaurée -- $(cat "$R_HOME/.ssh/authorized_keys" 2>/dev/null)"
 fi
 
 # --- (2) .ssh opt-in -------------------------------------------------------------
