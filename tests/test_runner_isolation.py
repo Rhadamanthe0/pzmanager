@@ -194,6 +194,7 @@ class RunnerIsolation(unittest.TestCase):
             with self.subTest(name='non-root-owned'):
                 if os.geteuid() != 0:
                     self.skipTest('NON VÉRIFIÉ : root requis pour chown vers 65533')
+                # Resolve TMPDIR so the symlink refusal does not mask the non-root refusal.
                 foreign = Path(temporary).resolve() / 'foreign-owned'
                 foreign.mkdir()
                 foreign.chmod(0o755)
