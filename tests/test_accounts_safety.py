@@ -621,7 +621,7 @@ os.execv('/usr/bin/sqlite3',['/usr/bin/sqlite3',*args])
         control_out=control.stdout+control.stderr
         self.assertEqual(control.returncode,0,control_out)
         self.assertIn('never-connected;',ledger.read_text())
-        self.assertNotIn('Registre des dates en lecture seule ici',control_out)
+        self.assertNotIn('Parent du registre non inscriptible ici',control_out)
         self.assertNotIn('Verrou du registre non sûr',control_out)
         self.assertNotIn('registre des dates non mis à jour',control_out)
         # Même état initial, parent du registre rendu en lecture seule par
@@ -631,10 +631,27 @@ os.execv('/usr/bin/sqlite3',['/usr/bin/sqlite3',*args])
         readonly=in_readonly_namespace('bash',str(self.repo/'data/scripts/admin/purgeInactivePlayers.sh'))
         readonly_out=readonly.stdout+readonly.stderr
         self.assertEqual(readonly.returncode,0,readonly_out)
-        self.assertIn('Registre des dates en lecture seule ici (démarrage confiné du serveur)',readonly_out)
+        self.assertIn('Parent du registre non inscriptible ici',readonly_out)
         self.assertNotIn('Verrou du registre non sûr',readonly_out)
         self.assertNotIn('registre des dates non mis à jour',readonly_out)
         self.assertIn('Aucun compte inactif à purger.',readonly_out)
+        self.assertEqual(ledger.read_bytes(),initial)
+        self.assertEqual(self.db.read_bytes(),db_before)
+        self.assertEqual(self.rows(self.db,'whitelist'),rows_before)
+        # Même parent canonique en lecture seule, mais registre configuré
+        # via un lien symbolique dans un répertoire inscriptible : c'est le
+        # parent du registre résolu (readlink -m) qui doit être testé, pas
+        # celui du lien — sinon creationDateInit.sh échouerait dans son
+        # verrou malgré le lien inscriptible.
+        link_dir=self.base/'ledger-link';link_dir.mkdir(mode=0o700)
+        link=link_dir/'whitelistLedger.csv';link.symlink_to(ledger)
+        env_path.write_text(env_path.read_text().replace(shlex.quote(str(ledger)),shlex.quote(str(link))))
+        linked=in_readonly_namespace('bash',str(self.repo/'data/scripts/admin/purgeInactivePlayers.sh'))
+        linked_out=linked.stdout+linked.stderr
+        self.assertEqual(linked.returncode,0,linked_out)
+        self.assertIn('Parent du registre non inscriptible ici',linked_out)
+        self.assertNotIn('Verrou du registre non sûr',linked_out)
+        self.assertNotIn('registre des dates non mis à jour',linked_out)
         self.assertEqual(ledger.read_bytes(),initial)
         self.assertEqual(self.db.read_bytes(),db_before)
         self.assertEqual(self.rows(self.db,'whitelist'),rows_before)

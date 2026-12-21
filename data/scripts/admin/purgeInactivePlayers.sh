@@ -137,14 +137,19 @@ trap 'purge_cleanup; exit 143' INT TERM
 # On le saute alors explicitement ; le timer de minuit et manageWhitelist.sh
 # font la mise à jour, et les comptes absents du registre sont épargnés.
 if [[ "$DRY_RUN" != true ]]; then
-    _ledger_parent="${WHITELIST_LEDGER%/*}"
-    [[ -n "$_ledger_parent" ]] || _ledger_parent=/
-    if [[ ! -w "$_ledger_parent" ]]; then
-        log "Registre des dates en lecture seule ici (démarrage confiné du serveur) : mise à jour laissée au timer de minuit ; les comptes jamais connectés absents du registre sont épargnés."
+    _ledger=""
+    if _ledger="$(readlink -m -- "${WHITELIST_LEDGER}" && printf '.')"; then
+        _ledger="${_ledger%.}"; _ledger="${_ledger%$'\n'}"
+        _ledger_parent="${_ledger%/*}"; [[ -n "$_ledger_parent" ]] || _ledger_parent=/
+        if [[ -w "$_ledger_parent" ]]; then
+            "${SCRIPT_DIR}/creationDateInit.sh" || log "AVERTISSEMENT: registre des dates non mis à jour."
+        else
+            log "Parent du registre non inscriptible ici (${_ledger_parent}) : mise à jour du registre sautée ; les comptes jamais connectés absents du registre sont épargnés."
+        fi
     else
-        "${SCRIPT_DIR}/creationDateInit.sh" || log "AVERTISSEMENT: registre des dates non mis à jour."
+        log "AVERTISSEMENT: registre des dates non mis à jour."
     fi
-    unset _ledger_parent
+    unset _ledger _ledger_parent
 fi
 
 # --days l'emporte sur .env : sans ça, le seuil n'est testable qu'en éditant .env.
