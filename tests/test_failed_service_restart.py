@@ -112,6 +112,13 @@ class FailedServiceRestart(unittest.TestCase):
                         self.assert_refused(result,['stop'])
                     finally:game.kill();game.wait()
 
+    def test_stray_game_process_blocks_inactive_service(self):
+        game=spawn_game(self,'ProjectZomboid64')
+        try:
+            self.set_state(ActiveState='inactive',SubState='dead',MainPID='0',ControlPID='0')
+            self.assert_refused(self.restart(),[])
+        finally:game.kill();game.wait()
+
     def test_failed_service_with_systemd_process_is_refused(self):
         for fields in (dict(MainPID='1234'),dict(ControlPID='999'),dict(LoadState='not-found')):
             with self.subTest(fields=fields):
@@ -165,6 +172,13 @@ class StoppedWithoutProcess(unittest.TestCase):
             with self.subTest(now=now):self.assertFalse(self.verdict(**now))
         self.assertFalse(self.verdict(dict(self.state,ok=False)))
         self.assertFalse(self.verdict(dict(self.state,ActiveState='deactivating')))
+
+    def test_inactive_with_game_process_is_refused(self):
+        inactive=dict(self.state,ActiveState='inactive',SubState='dead')
+        proc=self.proc/'4242';proc.mkdir();(proc/'comm').write_text('ProjectZomboid64\n')
+        self.assertFalse(service_process.stopped_without_process(inactive,self.root/'cg',self.proc))
+        (proc/'comm').write_text('bash\n')
+        self.assertTrue(service_process.stopped_without_process(inactive,self.root/'cg',self.proc))
 
     def test_unreadable_proof_is_refused(self):
         with patch.object(service_process,'properties',side_effect=ValueError('incomplet')):

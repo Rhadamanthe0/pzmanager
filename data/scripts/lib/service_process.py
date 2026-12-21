@@ -67,30 +67,32 @@ def stopped_without_process(state, cgroup_root=Path("/sys/fs/cgroup"), proc_root
 
     ``state`` vient de snapshot_consistency.probe. « inactive » garde son
     prédicat. « failed » (jeu tué par systemd après TimeoutStopSec, crash)
-    vaut arrêté seulement si aucun processus ne reste dans le service et si
-    aucun jeu du même UID ne tourne ailleurs. Toute preuve illisible refuse.
-    Ce résultat ne certifie pas la cohérence du monde : sauvegardes
-    cohérentes, restauration et reset exigent toujours « inactive ».
+    vaut arrêté seulement si aucun processus ne reste dans le service. Dans
+    les deux cas, aucun jeu du même UID ne doit tourner ailleurs : un jeu
+    résiduel interdirait un second démarrage sur le même monde. Toute
+    preuve illisible refuse. Ce résultat ne certifie pas la cohérence du
+    monde : sauvegardes cohérentes, restauration et reset exigent toujours
+    « inactive ».
     """
     from snapshot_consistency import stopped  # Le bot et la console n'en dépendent pas.
-    if stopped(state):
-        return True
-    if not stopped(dict(state, ActiveState="inactive" if state.get("ActiveState") == "failed" else "")):
+    inactive = stopped(state)
+    if not inactive and not stopped(dict(state, ActiveState="inactive" if state.get("ActiveState") == "failed" else "")):
         return False
     try:
-        fields = properties(state["unit"])
-        if (fields["ActiveState"] != "failed" or fields["MainPID"] != "0"
-                or fields["InvocationID"] != state["InvocationID"]):
-            return False
-        # systemd vide ControlGroup quand le cgroup n'existe plus.
-        group = fields["ControlGroup"]
-        if group:
-            if not group.startswith("/") or group == "/" or ".." in group.split("/"):
+        if not inactive:
+            fields = properties(state["unit"])
+            if (fields["ActiveState"] != "failed" or fields["MainPID"] != "0"
+                    or fields["InvocationID"] != state["InvocationID"]):
                 return False
-            path = cgroup_root / group.lstrip("/")
-            if path.exists() and any(file.read_text().split() for file in
-                                     [path / "cgroup.procs", *path.rglob("*/cgroup.procs")]):
-                return False
+            # systemd vide ControlGroup quand le cgroup n'existe plus.
+            group = fields["ControlGroup"]
+            if group:
+                if not group.startswith("/") or group == "/" or ".." in group.split("/"):
+                    return False
+                path = cgroup_root / group.lstrip("/")
+                if path.exists() and any(file.read_text().split() for file in
+                                         [path / "cgroup.procs", *path.rglob("*/cgroup.procs")]):
+                    return False
         for proc in proc_root.iterdir():
             try:
                 if proc.name.isdigit() and proc.stat().st_uid == os.getuid() and is_game(proc):
