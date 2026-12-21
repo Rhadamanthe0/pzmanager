@@ -2,19 +2,20 @@
 # maintenance_reboot_guard.sh - ExecStopPost de pz-maintenance.service.
 #
 # Le redémarrage machine demandé a toujours lieu (référentiel §2,
-# Maintenance). performFullMaintenance.sh le prend en charge dès qu'il a lu
-# son mode : il inscrit alors l'INVOCATION_ID de l'unité dans le marqueur
-# maint_reboot_owner_file. Ce script couvre les échecs survenus avant cette
-# prise en charge, par exemple :
+# Maintenance). performFullMaintenance.sh inscrit l'INVOCATION_ID de l'unité
+# dans le marqueur maint_reboot_owner_file dès qu'un `sudo /sbin/reboot` est
+# accepté. Ce script couvre tous les autres échecs, par exemple :
 #   - garde ExecStartPre refusé (budget pz.slice non validé) : systemd lance
 #     ExecStopPost même quand le démarrage échoue ;
-#   - .env absent ou invalide : source_env échoue avant toute maintenance.
+#   - .env absent ou invalide : source_env échoue avant toute maintenance ;
+#   - processus tué (SIGKILL, OOM) : le filet EXIT ne tourne pas ;
+#   - redémarrage refusé par sudo : seconde tentative après la reprise.
 # Il ne fait aucun travail de maintenance : il attend seulement les verrous
 # (délai de grâce partagé), puis lance `sudo /sbin/reboot`.
 #
 # Il ne fait rien dans les cas suivants :
 #   - unité réussie ou script lancé hors systemd (SERVICE_RESULT absent) ;
-#   - redémarrage déjà pris en charge par cette invocation (marqueur) ;
+#   - redémarrage déjà accepté pour cette invocation (marqueur) ;
 #   - REBOOT_ON_MAINTENANCE=false : mode service seul, comportement inchangé.
 #
 # Ce script est placé dans lib/ exprès : le garde budget de common.sh ne
@@ -39,7 +40,7 @@ fi
 mode="$( (source_env --read-only >/dev/null; printf '%s' "${REBOOT_ON_MAINTENANCE:-true}") )" || mode=true
 [[ "$mode" == true ]] || exit 0
 
-log "ERREUR: maintenance non lancée ou arrêtée avant sa prise en charge du redémarrage (résultat systemd : ${SERVICE_RESULT}) — redémarrage machine maintenu." || true
+log "ERREUR: maintenance en échec sans redémarrage accepté (résultat systemd : ${SERVICE_RESULT}) — redémarrage machine maintenu." || true
 # Best effort : si le budget pz.slice est refusé, sendDiscord.sh refuse aussi
 # de s'exécuter (même garde) ; restent ce journal et l'unité en échec.
 notify "Maintenance non faite (résultat systemd : ${SERVICE_RESULT}) — redémarrage machine quand même." || true

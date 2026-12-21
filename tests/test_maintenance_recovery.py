@@ -517,7 +517,7 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.assertEqual(self.owner_file().read_text().strip(),self.INVOCATION)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(len(self.reboots()),1,start.stdout+p.stdout)
-    def test_failed_maintenance_after_claim_reboots_once(self):
+    def test_failed_maintenance_reboots_once(self):
         self.env['MAINT_TEST_STEAM_RC']='5'
         start,p=self.unit_run(0)
         self.assertNotEqual(start.returncode,0,start.stdout+start.stderr)
@@ -531,7 +531,34 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         p=self.stop_post('signal')
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(len(self.reboots()),1)
-    def test_invalid_env_before_claim_still_reboots(self):
+    def test_killed_maintenance_still_reboots(self):
+        # SIGKILL (OOM) : ni filet EXIT ni marqueur, l'ExecStopPost redémarre.
+        # Tue le processus principal : le plus haut de la chaîne contiguë
+        # d'ancêtres qui exécutent performFullMaintenance.sh (sous-shells).
+        self.executable(self.bin/'steamcmd','''#!/usr/bin/env python3
+import os,signal
+pid,target=os.getppid(),None
+while pid>1:
+ if b'performFullMaintenance.sh' in open(f'/proc/{pid}/cmdline','rb').read():target=pid
+ elif target:break
+ pid=int(open(f'/proc/{pid}/stat').read().rsplit(') ',1)[1].split()[1])
+os.kill(target,signal.SIGKILL)
+''')
+        start,p=self.unit_run(0)
+        self.assertEqual(start.returncode,-9,start.stdout+start.stderr)
+        self.assertFalse(self.owner_file().exists())
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(len(self.reboots()),1,start.stdout+p.stdout)
+    def test_refused_reboot_is_retried_by_stop_post(self):
+        # Filet : reboot refusé puis reprise du service ; l'ExecStopPost retente.
+        self.env.update(MAINT_TEST_STEAM_RC='5',MAINT_TEST_REBOOT_RC='7')
+        start,p=self.unit_run(0)
+        self.assertNotEqual(start.returncode,0,start.stdout+start.stderr)
+        self.assertFalse(self.owner_file().exists())
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr)
+        self.assertEqual(len(self.reboots()),2,start.stdout+p.stdout)
+        self.assertIn('intervention manuelle requise',self.messages())
+    def test_invalid_env_still_reboots(self):
         with (self.repo/'.env').open('a') as out:out.write('PZ_DB_PATH=/elsewhere.db\n')
         start,p=self.unit_run(0)
         self.assertNotEqual(start.returncode,0,start.stdout+start.stderr)

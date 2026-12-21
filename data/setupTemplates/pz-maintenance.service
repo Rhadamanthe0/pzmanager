@@ -6,8 +6,8 @@ Slice=pz.slice
 ExecStartPre=/usr/bin/python3 %h/pzmanager/data/scripts/lib/shared_memory_budget.py check
 Type=oneshot
 ExecStart=%h/pzmanager/data/scripts/admin/performFullMaintenance.sh --silent --automatic --reason "Maintenance quotidienne"
-# Échec avant la prise en charge du redémarrage (garde ExecStartPre refusé,
-# .env invalide) : redémarrage machine quand même. systemd lance ExecStopPost
+# Échec sans redémarrage accepté (garde ExecStartPre refusé, .env invalide,
+# processus tué) : redémarrage machine quand même. systemd lance ExecStopPost
 # même après un démarrage en échec. Sa durée inclut le délai de grâce des
 # verrous (30 min).
 ExecStopPost=%h/pzmanager/data/scripts/lib/maintenance_reboot_guard.sh

@@ -374,6 +374,7 @@ restart_server_on_failure() {
         notify "Maintenance en échec (code ${rc}) — redémarrage machine quand même." || true
         if sudo /sbin/reboot; then
             MAINT_REBOOT_ACCEPTED=true
+            maint_claim_reboot || true
             # Le démarrage de la machine relance le service : pas de reprise.
             maint_disarm_recovery || true
             return "$rc"
@@ -416,6 +417,7 @@ maint_grace_expired() {
         exit 1
     fi
     MAINT_REBOOT_ACCEPTED=true
+    maint_claim_reboot || true
     exit 0
 }
 
@@ -466,8 +468,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 if maint_reboot_requested; then
-    # Cette exécution traite le redémarrage : l'ExecStopPost n'en relance pas.
-    maint_claim_reboot
     # Un verrou occupé reporte la maintenance, sans annuler le redémarrage.
     maint_wait_locks || maint_grace_expired
     MAINT_REBOOT_FORCED=true
@@ -549,6 +549,7 @@ main() {
         MAINT_REBOOT_ATTEMPTED=true
         sudo /sbin/reboot
         MAINT_REBOOT_ACCEPTED=true
+        maint_claim_reboot || true
         SERVER_STOPPED_BY_MAINTENANCE=false
         maint_set_state "DONE" || true
         maint_disarm_recovery || true

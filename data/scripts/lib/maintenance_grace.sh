@@ -44,9 +44,11 @@ maint_reboot_owner_file() {
     printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pzmanager/maintenance.reboot_owner"
 }
 
-# Inscrit l'INVOCATION_ID de l'unité : cette exécution traite elle-même le
-# redémarrage. Hors systemd, rien à inscrire. Un échec d'écriture laisse
-# l'ExecStopPost redémarrer : au pire, une seconde demande de redémarrage.
+# Inscrit l'INVOCATION_ID de l'unité dès qu'un `sudo /sbin/reboot` est
+# accepté : l'ExecStopPost ne redemande pas ce redémarrage. Écrit seulement
+# à l'acceptation : un SIGKILL plus tôt laisse l'ExecStopPost redémarrer.
+# Hors systemd, rien à inscrire. Un échec d'écriture laisse l'ExecStopPost
+# redémarrer : au pire, une seconde demande de redémarrage.
 maint_claim_reboot() {
     [[ -n "${INVOCATION_ID:-}" ]] || return 0
     local owner
