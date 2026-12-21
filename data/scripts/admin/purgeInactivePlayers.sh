@@ -132,8 +132,19 @@ trap 'purge_cleanup; exit 143' INT TERM
 # timer de minuit, doit y figurer sinon il serait jugé sur une ancienneté qu'on
 # ne connaît pas. Non bloquant : sans registre, les comptes jamais connectés sont
 # simplement épargnés.
+# Au démarrage confiné (ExecStartPre, ProtectSystem=strict), data/ est en
+# lecture seule : l'appel échouerait à coup sûr dans le verrou du registre.
+# On le saute alors explicitement ; le timer de minuit et manageWhitelist.sh
+# font la mise à jour, et les comptes absents du registre sont épargnés.
 if [[ "$DRY_RUN" != true ]]; then
-    "${SCRIPT_DIR}/creationDateInit.sh" || log "AVERTISSEMENT: registre des dates non mis à jour."
+    _ledger_parent="${WHITELIST_LEDGER%/*}"
+    [[ -n "$_ledger_parent" ]] || _ledger_parent=/
+    if [[ ! -w "$_ledger_parent" ]]; then
+        log "Registre des dates en lecture seule ici (démarrage confiné du serveur) : mise à jour laissée au timer de minuit ; les comptes jamais connectés absents du registre sont épargnés."
+    else
+        "${SCRIPT_DIR}/creationDateInit.sh" || log "AVERTISSEMENT: registre des dates non mis à jour."
+    fi
+    unset _ledger_parent
 fi
 
 # --days l'emporte sur .env : sans ça, le seuil n'est testable qu'en éditant .env.
