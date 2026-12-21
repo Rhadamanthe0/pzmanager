@@ -72,7 +72,7 @@ def mod_script_catalogs(install):
     return catalogs
 
 
-SUPPORTED_VERSIONS = (249, 251)  # Verified save formats; 250 and others are refused.
+SUPPORTED_VERSIONS = (249, 251, 253)  # Verified save formats; 250, 252 and others are refused.
 
 
 def checked_columns(data, index):

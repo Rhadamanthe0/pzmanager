@@ -2,7 +2,7 @@
 """Remove book drawings offline, preserving serialized text and item framing.
 
 Caller must prove the JVM is stopped (or run in ExecStartPre before the JVM).
-Supported storage versions: 249 and 251, each proven by the installed game JAR.
+Supported storage versions: 249, 251 and 253, each proven by the installed game JAR.
 Changes are prepared and backed up before any world mutation. Pending
 transactions refuse startup. Explicit recovery requires every target to match its
 recorded original or cleaned hash and native validation.
@@ -27,7 +27,7 @@ import zlib
 from dataclasses import dataclass
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"lib"))
 
-VERSIONS = (249, 251)  # Save formats actually read by the installed PZ 42.22 JAR.
+VERSIONS = (249, 251, 253)  # Save formats verified with the PZ 42.23 JAR.
 CACHE_SCHEMA = 2
 # Existing cache entries prove the absence of the Writing marker in unchanged bytes.
 CACHE_VERSION = 249
@@ -516,7 +516,7 @@ def clean_blob(blob, registry, version=249, chunk=False, native_records=None):
         stored_version, length, crc = struct.unpack_from(">iiq", blob, 1)
         if stored_version != version or length != len(blob) or crc != zlib.crc32(blob[17:]):
             raise CleanupError("Chunk version, length or checksum mismatch")
-    records = {}
+    records = {}; indexed = {}
     if native_records is None:
         for match in re.finditer(b"\xff", blob):
             start = match.start() - 6
@@ -547,7 +547,7 @@ def clean_blob(blob, registry, version=249, chunk=False, native_records=None):
             records[start] = (end, rid, covered)
     else:
         # Only real loader entry/exit events authorize an inventory envelope.
-        known={}; classes={}; indexed={}
+        known={}; classes={}
         for record in native_records:
             start,end=record['record_start'],record['record_end']
             rid=record['registry_id'];kind=record['class']
@@ -570,6 +570,13 @@ def clean_blob(blob, registry, version=249, chunk=False, native_records=None):
             parent=record['parent']
             if parent!=-1 and (parent not in indexed or not indexed[parent]['record_start']<start<end<=indexed[parent]['record_end']):
                 raise CleanupError('Invalid native inventory ancestry')
+            if parent!=-1 and 'body_start' in indexed[parent] and not (
+                    indexed[parent]['body_start']+8<=start<end<=indexed[parent]['body_end']):
+                raise CleanupError('Item outside its stored corpse')
+            if 'body_start' in record and not (
+                    start+15<=record['body_start']<record['body_end']<=end
+                    and struct.unpack_from('>i',blob,record['body_start']-4)[0]==record['body_end']-record['body_start']):
+                raise CleanupError('Invalid stored corpse boundary')
             if rid in known and known[rid]!=name:raise CleanupError('Conflicting native inventory registry')
             classification={'Literature':'literature','InventoryContainer':'container'}.get(kind,kind)
             if name in classes and classes[name]!=classification:raise CleanupError('Conflicting native inventory class')
@@ -585,13 +592,17 @@ def clean_blob(blob, registry, version=249, chunk=False, native_records=None):
         if not containing: raise CleanupError("Book drawing has no validated inventory envelope")
         for outer, inner in zip(containing, containing[1:]):
             if not outer[0] < inner[0] < inner[1] <= outer[1]: raise CleanupError("Ambiguous nested inventory framing")
-            if not is_class(registry,outer[2],"container"): raise CleanupError("Unproven container ancestor type: "+registry[outer[2]])
+            if not is_class(registry,outer[2],"container") and "body_start" not in indexed.get(outer[0],{}): raise CleanupError("Unproven container ancestor type: "+registry[outer[2]])
         if not is_class(registry,containing[-1][2],"literature"):
             raise CleanupError("Unsupported dirty item type: " + registry[containing[-1][2]])
     replacements = [(at, end, new) for _, at, end, new, _ in documents]
     for start, (end, _, docs) in records.items():
         delta = sum(len(doc[3])-(doc[2]-doc[1]) for doc in docs)
         replacements.append((start, start+4, struct.pack(">i", end-start-4+delta)))
+        # Every document below a stored corpse is inside one of its items, hence its body.
+        if "body_start" in indexed.get(start,{}):
+            body,body_end=indexed[start]["body_start"],indexed[start]["body_end"]
+            replacements.append((body-4, body, struct.pack(">i", body_end-body+delta)))
     replacements.sort(); parts = []; cursor = 0
     for start, end, new in replacements:
         if start < cursor: raise CleanupError("Overlapping serialization changes")
@@ -600,10 +611,17 @@ def clean_blob(blob, registry, version=249, chunk=False, native_records=None):
     def shifted(at): return at + sum(len(new)-(end-start) for start, end, new in replacements if end <= at)
     def record_metadata(start):
         end,rid,_ = records[start]
-        return {"itemType":registry[rid], "itemId":struct.unpack_from(">i",blob,start+7)[0],
-                "class":"Literature" if is_class(registry,rid,"literature") else "InventoryContainer",
-                "record_start":start,"record_end":end,
-                "new_record_start":shifted(start),"new_record_end":shifted(end)}
+        native=indexed.get(start,{}); corpse="body_start" in native
+        metadata={"itemType":registry[rid], "itemId":struct.unpack_from(">i",blob,start+7)[0],
+                  "class":"StoredCorpse" if corpse else "Literature" if is_class(registry,rid,"literature") else "InventoryContainer",
+                  "record_start":start,"record_end":end,
+                  "new_record_start":shifted(start),"new_record_end":shifted(end),
+                  "worldVersion":native.get("version",version)}
+        if corpse:
+            metadata["body"]=native["body_start"]-start
+            metadata["changed"]=[[child-start,records[child][0]-start,shifted(child)-shifted(start),shifted(records[child][0])-shifted(start)]
+                                 for child in sorted(records) if indexed[child]["parent"]==start]
+        return metadata
     details = []
     for doc in documents:
         _, start, rid = min((end-start, start, rid) for start, (end, rid, docs) in records.items() if doc in docs)
@@ -1057,7 +1075,7 @@ def validation_manifest(stage,files,rows,fixtures):
                 start,end=meta["record_start"],meta["record_end"]
                 if start in seen: continue
                 seen.add(start)
-                record=dict(meta,worldVersion=version,bodyOffset=7)
+                record=dict(meta,worldVersion=meta.get('worldVersion',version),bodyOffset=7)
                 for name,blob,lo,hi in (("before",before,start,end),("after",after,meta["new_record_start"],meta["new_record_end"])):
                     path=fixtures/(str(len(records))+"-"+name+".bin")
                     atomic_file(path,blob[lo:hi]);record[name]=str(path)

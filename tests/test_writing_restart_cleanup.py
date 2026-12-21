@@ -108,17 +108,19 @@ class OfflineCleanup(unittest.TestCase):
         map_record=struct.pack('>i',1)+item(rid=3,doc={'v':1,'ink':{1:{'p':{1:5}}},'sym':{1:'map annotation'}})
         self.assertEqual(cleaner.clean_blob(map_record,REGISTRY),(map_record,[]))
 
-    def test_251_chunk_and_player_clean_to_exact_bytes(self):
-        blob=chunk(nested(),251)
-        cleaned,detail=cleaner.clean_blob(blob,REGISTRY,251,chunk=True)
-        self.assertEqual(cleaned,chunk(nested(False),251))
-        self.assertEqual(struct.unpack_from('>i',cleaned,1)[0],251)
-        self.assertEqual(cleaned[17:],chunk(nested(False),251)[17:])
-        self.assertEqual(len(detail),1)
-        with self.assertRaisesRegex(cleaner.CleanupError,'version'):
-            cleaner.clean_blob(blob,REGISTRY,249,chunk=True)
-        with self.assertRaisesRegex(cleaner.CleanupError,'version'):
-            cleaner.clean_blob(chunk(nested(),250),REGISTRY,250,chunk=True)
+    def test_251_and_253_chunks_clean_to_exact_bytes(self):
+        for version in (251,253):
+            with self.subTest(version=version):
+                blob=chunk(nested(),version)
+                cleaned,detail=cleaner.clean_blob(blob,REGISTRY,version,chunk=True)
+                self.assertEqual(cleaned,chunk(nested(False),version))
+                self.assertEqual(struct.unpack_from('>i',cleaned,1)[0],version)
+                self.assertEqual(len(detail),1)
+                with self.assertRaisesRegex(cleaner.CleanupError,'version'):
+                    cleaner.clean_blob(blob,REGISTRY,249,chunk=True)
+        for version in (250,252,254):
+            with self.subTest(refused=version),self.assertRaisesRegex(cleaner.CleanupError,'version'):
+                cleaner.clean_blob(chunk(nested(),version),REGISTRY,version,chunk=True)
 
     def test_clean_older_or_unknown_blob_without_drawings_is_untouched(self):
         for version in (244,250):
@@ -126,10 +128,10 @@ class OfflineCleanup(unittest.TestCase):
                 blob=chunk(nested(False),version)
                 self.assertEqual(cleaner.clean_blob(blob,REGISTRY,version,chunk=True),(blob,[]))
 
-    def test_mixed_249_251_plan_records_each_real_version(self):
-        second=self.world/'map/1/3.bin';second.write_bytes(chunk(nested(),251))
+    def test_mixed_249_253_plan_records_each_real_version(self):
+        second=self.world/'map/1/3.bin';second.write_bytes(chunk(nested(),253))
         db=sqlite3.connect(self.world/'players.db')
-        db.execute('UPDATE localPlayers SET worldversion=251,data=? WHERE id=2',(nested(),))
+        db.execute('UPDATE localPlayers SET worldversion=253,data=? WHERE id=2',(nested(),))
         db.commit();db.close()
         before=self.sources();seen=[]
         def validate(stage,files,rows):
@@ -137,9 +139,9 @@ class OfflineCleanup(unittest.TestCase):
             records=json.loads(manifest.read_text())['records']
             seen.append(Counter(record['worldVersion'] for record in records))
         summary=cleaner.cleanup(self.world,self.backups,validator=validate)
-        self.assertEqual(seen,[{249:4,251:4}, {249:4,251:4}])
+        self.assertEqual(seen,[{249:4,253:4}, {249:4,253:4}])
         self.assertEqual(self.path.read_bytes(),chunk(nested(False)))
-        self.assertEqual(second.read_bytes(),chunk(nested(False),251))
+        self.assertEqual(second.read_bytes(),chunk(nested(False),253))
         db=sqlite3.connect(self.world/'players.db')
         self.assertEqual(db.execute('SELECT data FROM networkPlayers WHERE id=1').fetchone()[0],nested(False))
         self.assertEqual(db.execute('SELECT data FROM localPlayers WHERE id=2').fetchone()[0],nested(False))
@@ -149,19 +151,22 @@ class OfflineCleanup(unittest.TestCase):
         self.assertNotIn('version',manifest)
         versions={entry['path']:entry['version'] for entry in manifest['files'] if entry['path'] != 'players.db'}
         self.assertEqual(versions['map/1/2.bin'],249)
-        self.assertEqual(versions['map/1/3.bin'],251)
+        self.assertEqual(versions['map/1/3.bin'],253)
         for name in (self.path,second,self.world/'players.db'):
             self.assertEqual((Path(summary['backup'])/'original'/name.relative_to(self.world)).read_bytes(),
                              before[str(name.relative_to(self.world))])
         self.assertEqual(cleaner.cleanup(self.world,self.backups,validator=validate)['files'],0)
 
-    def test_dirty_250_is_refused_before_mutation(self):
-        bad=self.world/'map/1/3.bin';bad.write_bytes(chunk(nested(),250))
-        before=self.sources()
-        with self.assertRaises(cleaner.CleanupError):
-            cleaner.cleanup(self.world,self.backups,validator=self.validator)
-        self.assertEqual(self.sources(),before)
-        self.assertFalse(self.backups.exists())
+    def test_dirty_unknown_version_is_refused_before_mutation(self):
+        bad=self.world/'map/1/3.bin'
+        for version in (250,252,254):
+            with self.subTest(version=version):
+                bad.write_bytes(chunk(nested(),version))
+                before=self.sources()
+                with self.assertRaises(cleaner.CleanupError):
+                    cleaner.cleanup(self.world,self.backups,validator=self.validator)
+                self.assertEqual(self.sources(),before)
+                self.assertFalse(self.backups.exists())
 
     def test_old_character_without_drawings_is_left_intact(self):
         self.path.unlink()
