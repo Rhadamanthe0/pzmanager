@@ -54,7 +54,7 @@ public final class ValidateWritingRecords {
   ByteBuffer b=ByteBuffer.wrap(bytes);
   check(bytes.length>=offset&&b.getInt()==bytes.length-4,"Invalid item envelope length");
   check(offset==7,"Unexpected item body offset");
-  Class<? extends InventoryItem> cls=switch(kind){case "Literature"->Literature.class;case "InventoryContainer"->InventoryContainer.class;default->throw new IllegalStateException("Unsupported item class "+kind);};
+  Class<? extends InventoryItem> cls=switch(kind){case "Literature"->Literature.class;case "InventoryContainer"->InventoryContainer.class;case "StoredCorpse"->InventoryItem.class;default->throw new IllegalStateException("Unsupported item class "+kind);};
   InventoryItem item=allocated(cls);b.position(offset);item.load(b,version);
   check(b.position()==bytes.length,"Game loader did not reach exact item boundary: "+kind+" at "+b.position()+" of "+bytes.length);
   return item;
@@ -62,7 +62,7 @@ public final class ValidateWritingRecords {
  private record Bounds(int start,int end,int baseEnd){}
  private static Bounds bounds(byte[] bytes,int version)throws Exception{
   ByteBuffer b=ByteBuffer.wrap(bytes);b.position(7);b.getInt();int flags=Byte.toUnsignedInt(b.get());
-  if((flags&1)!=0)b.getInt(); // Current uses; flag 2 has no payload in world versions 249/251.
+  if((flags&1)!=0)b.getInt(); // Current uses; flag 2 has no payload in world versions 249/251/253.
   if((flags&4)!=0)b.get();
   if((flags&8)!=0)new zombie.core.skinnedmodel.visual.ItemVisual().load(b,version);
   if((flags&16)!=0)b.position(b.position()+4);
@@ -113,6 +113,24 @@ public final class ValidateWritingRecords {
    if(!Arrays.equals(x.record,y.record))check(allowed.contains(hash(x.record)+":"+hash(y.record)),"Changed child item lacks independent before/after loader validation");
   }
  }
+ /** Only the lengths and the listed, independently validated child items may differ. */
+ private static void compareCorpse(InventoryItem before,InventoryItem after,byte[] a,byte[] b,int body,JSONArray changed,Set<String> allowed)throws Exception{
+  ByteBuffer x=before.getByteData(),y=after.getByteData();x.rewind();y.rewind();
+  int endA=body+x.remaining(),endB=body+y.remaining();
+  check(ByteBuffer.wrap(a).getInt(body-4)==x.remaining()&&ByteBuffer.wrap(a,body,x.remaining()).equals(x)
+   &&ByteBuffer.wrap(b).getInt(body-4)==y.remaining()&&ByteBuffer.wrap(b,body,y.remaining()).equals(y),"Stored corpse boundary changed");
+  check(Arrays.equals(Arrays.copyOfRange(a,4,body-4),Arrays.copyOfRange(b,4,body-4)),"Serialized fields before the stored corpse changed");
+  check(changed.length()>0,"Stored corpse without a changed item");int atA=body,atB=body;
+  for(int i=0;i<changed.length();i++){
+   JSONArray c=changed.getJSONArray(i);int startA=c.getInt(0),stopA=c.getInt(1),startB=c.getInt(2),stopB=c.getInt(3);
+   check(atA<=startA&&stopA<=endA&&atB<=startB&&stopB<=endB,"Invalid changed corpse item boundary");
+   check(Arrays.equals(Arrays.copyOfRange(a,atA,startA),Arrays.copyOfRange(b,atB,startB)),"Stored corpse bytes changed");
+   check(allowed.contains(hash(Arrays.copyOfRange(a,startA,stopA))+":"+hash(Arrays.copyOfRange(b,startB,stopB))),"Changed corpse item lacks independent before/after loader validation");
+   atA=stopA;atB=stopB;
+  }
+  check(Arrays.equals(Arrays.copyOfRange(a,atA,a.length),Arrays.copyOfRange(b,atB,b.length)),"Serialized fields after the changed corpse items changed");
+  before.byteData=null;after.byteData=null;
+ }
  public static void main(String[] args)throws Exception{
   check(args.length==1,"Usage: ValidateWritingRecords MANIFEST_JSON");
   GameServer.server=true;LuaManager.platform=J2SEPlatform.getInstance();
@@ -125,20 +143,21 @@ public final class ValidateWritingRecords {
   JSONObject manifest=new JSONObject(Files.readString(Path.of(args[0])));JSONArray records=manifest.getJSONArray("records");
   Set<String> allowed=new HashSet<>();
   for(int i=0;i<records.length();i++){JSONObject r=records.getJSONObject(i);byte[] a=Files.readAllBytes(Path.of(r.getString("before"))),b=Files.readAllBytes(Path.of(r.getString("after")));allowed.add(hash(a)+":"+hash(b));}
-  int books=0,bags=0;
+  int books=0,bags=0,corpses=0;
   for(int i=0;i<records.length();i++){
    JSONObject r=records.getJSONObject(i);int version=r.getInt("worldVersion"),offset=r.optInt("bodyOffset",7);String kind=r.getString("class");
-   check((version==249||version==251) && version<=zombie.iso.IsoWorld.getWorldVersion(),"Unsupported world version "+version);
+   check((version==249||version==251||version==253) && version<=zombie.iso.IsoWorld.getWorldVersion(),"Unsupported world version "+version);
    byte[] a=Files.readAllBytes(Path.of(r.getString("before"))),b=Files.readAllBytes(Path.of(r.getString("after")));
    check(Arrays.equals(Arrays.copyOfRange(a,4,7),Arrays.copyOfRange(b,4,7)),"Registry ID or save subtype changed");
    InventoryItem before=load(a,version,offset,kind),after=load(b,version,offset,kind);
-   compareUntouchedBytes(a,b,version,kind);
+   if(kind.equals("StoredCorpse")){compareCorpse(before,after,a,b,r.getInt("body"),r.getJSONArray("changed"),allowed);corpses++;}
+   else compareUntouchedBytes(a,b,version,kind);
    check(before.getID()==after.getID(),"Item identity changed");
    check(fields(before).equals(fields(after)),"Item fields/customPages/lockedBy changed in record "+i);
    if(kind.equals("Literature")){removeDrawings(before.getModData());books++;}
-   else {bags++;check(fields(((InventoryContainer)before).getItemContainer()).equals(fields(((InventoryContainer)after).getItemContainer())),"Container metadata/item count changed");compareContents(a,b,version,allowed);}
+   else if(kind.equals("InventoryContainer")){bags++;check(fields(((InventoryContainer)before).getItemContainer()).equals(fields(((InventoryContainer)after).getItemContainer())),"Container metadata/item count changed");compareContents(a,b,version,allowed);}
    check(canonical(before.getModData()).equals(canonical(after.getModData())),"Non-drawing modData/text/notes/positions changed in record "+i);
   }
-  System.out.println("PASS: "+books+" Literature records and "+bags+" InventoryContainer ancestors; exact loader boundaries; only permitted ink/sym removed; texts, other modData, container identities, child IDs/order/multiplicity and unchanged child bytes preserved.");
+  System.out.println("PASS: "+books+" Literature records, "+bags+" InventoryContainer and "+corpses+" stored corpse ancestors; exact loader boundaries; only permitted ink/sym removed; texts, other modData, container identities, child IDs/order/multiplicity and unchanged child bytes preserved.");
  }
 }

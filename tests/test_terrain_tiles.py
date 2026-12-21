@@ -78,12 +78,12 @@ class TileTests(unittest.TestCase):
         self.assertIn(b'live:tile=16:', result)
         self.assertIn(b'live:tile=18:', result)
 
-    def test_251_columns_are_indexed_and_spliced(self):
-        source, live = fixture('backup', version=251), fixture('current', version=251)
+    def test_253_columns_are_indexed_and_spliced(self):
+        source, live = fixture('backup', version=253), fixture('current', version=253)
         a, b = fixture_index(source), fixture_index(live)
         result = tiles.merge_columns(source, live, a, b, [17])
         c = fixture_index(result)
-        self.assertEqual(c['version'], 251)
+        self.assertEqual(c['version'], 253)
         expected = tiles.checked_columns(live, b)
         expected[17] = tiles.checked_columns(source, a)[17]
         self.assertEqual(tiles.checked_columns(result, c), expected)
@@ -91,7 +91,7 @@ class TileTests(unittest.TestCase):
         self.assertIn(b'current:tile=18:', result)
 
     def test_mixed_versions_cannot_be_spliced(self):
-        for source_version, current_version in ((249, 251), (251, 249)):
+        for source_version, current_version in ((249, 251), (251, 249), (251, 253), (253, 251)):
             with self.subTest(source=source_version, current=current_version):
                 source = fixture('backup', version=source_version)
                 live = fixture('current', version=current_version)
@@ -99,7 +99,7 @@ class TileTests(unittest.TestCase):
                     tiles.merge_columns(source, live, fixture_index(source), fixture_index(live), [17])
 
     def test_unknown_version_is_refused_before_surgery(self):
-        for version in (248, 250, 252):
+        for version in (248, 250, 252, 254):
             with self.subTest(version=version):
                 blob = fixture('unknown', version=version)
                 with self.assertRaises(ValueError):

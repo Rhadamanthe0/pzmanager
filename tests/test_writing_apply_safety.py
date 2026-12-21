@@ -95,6 +95,42 @@ class WritingEnvelopes(unittest.TestCase):
         with self.assertRaisesRegex(writing.CleanupError,'Conflicting replayed'):
             writing.clean_blob(blob,None,chunk=True,native_records=replay)
 
+    def corpse_chunk(self, dirty=True, version=253):
+        """A real 42.23 corpse item: length, WVER, version, then nested items."""
+        bag=item(2,200,b'BAG:'+struct.pack('>i',1)+item(1,111,b'BOOK:'+document(dirty))+b':END')
+        body=b'WVER'+struct.pack('>i',251)+b'BODY:'+bag+b':WORN'
+        data=b'\0'*16+item(9,300,b'BASE:'+struct.pack('>i',len(body))+body+b':TAIL')+b'WORLD-TAIL'
+        return b'\0'+struct.pack('>iiq',version,len(data)+17,zlib.crc32(data))+data
+
+    def corpse_records(self, blob):
+        records=[]
+        for ident,rid,name,kind in ((300,9,'Base.CorpseMale','ComboItem'),
+                (200,2,'Base.Bag_Schoolbag','InventoryContainer'),(111,1,'Base.Notebook','Literature')):
+            start=blob.index(struct.pack('>hBi',rid,255,ident))-4
+            records.append({'record_start':start,'record_end':start+4+struct.unpack_from('>i',blob,start)[0],
+                'registry_id':rid,'itemId':ident,'itemType':name,'class':kind,'version':251 if records else 253,
+                'parent':records[-1]['record_start'] if records else -1})
+        body=blob.index(b'WVER')
+        records[0].update(body_start=body,body_end=body+struct.unpack_from('>i',blob,body-4)[0])
+        return records
+
+    def test_book_inside_a_corpse_kept_as_an_item(self):
+        blob=self.corpse_chunk();records=self.corpse_records(blob);expected=self.corpse_chunk(False)
+        cleaned,details=writing.clean_blob(blob,None,253,chunk=True,native_records=records)
+        self.assertEqual(cleaned,expected)
+        corpse=next(a for a in details[0]['ancestors'] if a['class']=='StoredCorpse')
+        self.assertEqual((corpse['worldVersion'],details[0]['worldVersion']),(253,251))
+        (start,end,new_start,new_end),=corpse['changed'];base=corpse['record_start']
+        self.assertEqual((base+start,base+end),(records[1]['record_start'],records[1]['record_end']))
+        self.assertEqual((new_start,new_end-new_start),(start,end-start-len(blob)+len(expected)))
+        # Without a proven body, or with inconsistent bounds, nothing is guessed.
+        for change in ({'body_start':None},{'body_end':records[0]['body_end']-1},
+                       {'body_start':records[1]['record_start']}):
+            bad=[dict(r) for r in records];bad[0].update(change)
+            if bad[0]['body_start'] is None:del bad[0]['body_start']
+            with self.subTest(change=change),self.assertRaises(writing.CleanupError):
+                writing.clean_blob(blob,None,253,chunk=True,native_records=bad)
+
     def test_native_moveable_runtime_names_share_one_canonical_registry(self):
         blob,_=floor_bag()
         tail=item(9,900,b'MOVE-ONE')+item(9,901,b'MOVE-TWO')
@@ -318,12 +354,14 @@ class WritingManifestVersions(unittest.TestCase):
         self.assertEqual((self.world / self.rel).read_bytes(), self.cleaned)
 
     def test_unknown_per_file_version_is_refused_before_write(self):
-        self.entry['version'] = 250
-        writing.write_manifest(self.stage, self.manifest)
-        with self.assertRaisesRegex(writing.CleanupError, 'version'):
-            self.recover()
-        self.assertEqual(files(self.world), self.before)
-        self.assertEqual(json.loads(writing.manifest_path(self.stage).read_text())['state'], 'prepared')
+        for version in (250, 252, 254):
+            with self.subTest(version=version):
+                self.entry['version'] = version
+                writing.write_manifest(self.stage, self.manifest)
+                with self.assertRaisesRegex(writing.CleanupError, 'version'):
+                    self.recover()
+                self.assertEqual(files(self.world), self.before)
+                self.assertEqual(json.loads(writing.manifest_path(self.stage).read_text())['state'], 'prepared')
 
 
 class CleanWorldCompilerFree(unittest.TestCase):

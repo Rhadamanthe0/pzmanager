@@ -10,8 +10,6 @@ public class ValidateRestoredTerrain {
  public static void main(String[] args)throws Exception {
   if(args.length!=3)throw new IllegalArgumentException("Usage: ValidateRestoredTerrain CHUNK_PATH CHUNK_X CHUNK_Y");
   // Load copied records only: no server loop, networking, regeneration or save().
-  zombie.core.random.RandStandard.INSTANCE.init();
-  zombie.core.random.RandLua.INSTANCE.init();
   GameServer.server=true; LuaManager.platform=J2SEPlatform.getInstance();
   LuaManager.env=LuaManager.platform.newTable();
   ZomboidFileSystem.instance.setCacheDir(Path.of("cache").toAbsolutePath().toString());
