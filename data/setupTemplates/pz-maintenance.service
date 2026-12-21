@@ -6,5 +6,10 @@ Slice=pz.slice
 ExecStartPre=/usr/bin/python3 %h/pzmanager/data/scripts/lib/shared_memory_budget.py check
 Type=oneshot
 ExecStart=%h/pzmanager/data/scripts/admin/performFullMaintenance.sh --silent --automatic --reason "Maintenance quotidienne"
+# Budget pz.slice refusé par ExecStartPre : redémarrage machine quand même
+# (lancé aussi après un démarrage en échec). Sa durée inclut le délai de grâce
+# des verrous (30 min).
+ExecStopPost=%h/pzmanager/data/scripts/lib/maintenance_budget_reboot.sh
+TimeoutStopSec=35min
 StandardOutput=journal
 StandardError=journal
