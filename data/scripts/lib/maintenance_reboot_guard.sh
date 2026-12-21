@@ -2,11 +2,11 @@
 # maintenance_reboot_guard.sh - ExecStopPost de pz-maintenance.service.
 #
 # Le redémarrage machine demandé a toujours lieu (référentiel §2,
-# Maintenance). performFullMaintenance.sh inscrit l'INVOCATION_ID de l'unité
+# Maintenance), sauf si le réglage de la mémoire partagée est refusé
+# (décision 370) : alors la maintenance n'a pas lieu et la machine ne
+# redémarre pas. performFullMaintenance.sh inscrit l'INVOCATION_ID de l'unité
 # dans le marqueur maint_reboot_owner_file dès qu'un `sudo /sbin/reboot` est
 # accepté. Ce script couvre tous les autres échecs, par exemple :
-#   - garde ExecStartPre refusé (budget pz.slice non validé) : systemd lance
-#     ExecStopPost même quand le démarrage échoue ;
 #   - .env absent ou invalide : source_env échoue avant toute maintenance ;
 #   - processus tué (SIGKILL, OOM) : le filet EXIT ne tourne pas ;
 #   - redémarrage refusé par sudo : seconde tentative après la reprise.
@@ -16,11 +16,13 @@
 # Il ne fait rien dans les cas suivants :
 #   - unité réussie ou script lancé hors systemd (SERVICE_RESULT absent) ;
 #   - redémarrage déjà accepté pour cette invocation (marqueur) ;
+#   - budget mémoire partagée refusé au nouveau contrôle (décision 370) :
+#     ligne fixe au journal, ni attente de verrou ni redémarrage ;
 #   - REBOOT_ON_MAINTENANCE=false : mode service seul, comportement inchangé.
 #
 # Ce script est placé dans lib/ exprès : le garde budget de common.sh ne
-# couvre pas lib/. L'étendre à lib/*.sh ferait échouer ce script quand le
-# budget est refusé, donc annulerait le redémarrage.
+# couvre pas lib/. Le sourçage de common.sh ne doit pas quitter avant que
+# le contrôle explicite ci-dessous ait pu journaliser un refus de budget.
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -34,6 +36,32 @@ if [[ -n "${INVOCATION_ID:-}" ]] \
     && [[ "$(cat "$(maint_reboot_owner_file)" 2>/dev/null || true)" == "$INVOCATION_ID" ]]; then
     exit 0
 fi
+
+# Décision 370 (référentiel §2, Maintenance) : si le réglage de la mémoire
+# partagée est refusé, la maintenance n'a pas lieu et la machine ne
+# redémarre pas. systemd lance ce script dans l'unité, donc dans le même
+# cgroup pz.slice que l'ExecStartPre : refaire le contrôle réel donne le
+# même verdict que celui qui a refusé le démarrage. Ce contrôle précède la
+# lecture du mode : la ligne est écrite dans les deux modes, puisque la
+# maintenance n'a pas eu lieu dans aucun des deux.
+# Contrat de journal : la ligne de refus commence par le préfixe fixe ASCII
+# « Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas
+# de redemarrage machine », suivi de « — » et de la raison du refus. La
+# surveillance de journal de rhada-server reconnaît ce préfixe : ne pas le
+# changer sans changer cette surveillance. Aucun notify dans ce cas :
+# sendDiscord.sh est bloqué par le même garde budget.
+# Sortie 0 : le refus est déjà porté par l'unité en échec et par cette ligne
+# de journal ; un échec de l'ExecStopPost n'ajouterait aucune action possible.
+if ! budget_refusal="$(python3 "${SCRIPT_DIR}/shared_memory_budget.py" check 2>&1 >/dev/null)"; then
+    budget_refusal="$(printf '%s' "${budget_refusal}" | head -n 1)"
+    if [[ -n "${budget_refusal}" ]]; then
+        log "Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas de redemarrage machine — ${budget_refusal}" || true
+    else
+        log "Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas de redemarrage machine" || true
+    fi
+    exit 0
+fi
+unset budget_refusal
 
 # Mode lu dans un sous-shell : un .env absent ou invalide fait sortir
 # source_env (exit 1). Il ne doit pas annuler le redémarrage (défaut : true).
