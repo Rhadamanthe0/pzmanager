@@ -18,6 +18,9 @@
 #       (rollback pz.sh appelé, code d'erreur propagé, pas de sortie `set -e`).
 #   (5) validation finale : JVM absente -> FAILED (1) ; service inactif ->
 #       FAILED (1) ; actif+JVM+ready -> OK (0).
+#   (4b) échec de log dans le filet EXIT -> le reboot machine a quand même lieu.
+#   (4c) échec de log dans maint_grace_expired -> le reboot a quand même lieu.
+#   (4d) reboot déjà accepté puis échec d'écriture -> aucune reprise du service.
 #
 # Preuves réelles : vraies fonctions EXTRAITES du script (awk, aucun duplicata
 # de logique), vrai git, vraie lib common.sh (log/die). Mocks seulement aux
@@ -69,10 +72,11 @@ EVAL_FILE="${SANDBOX}/extracted.sh"
     extract_func update_self
     extract_func update_game_server
     extract_func restart_server_on_failure
+    extract_func maint_grace_expired
 } > "$EVAL_FILE"
 for fn in maint_set_state maint_arm_recovery maint_disarm_recovery \
          maint_detect_interrupted maint_recovery_allowed maint_restart_recovery validate_final_start download_workshop_mods \
-         update_self restart_server_on_failure; do
+         update_self restart_server_on_failure maint_grace_expired; do
     grep -q "^${fn}() {" "$EVAL_FILE" || { ko "extraction de ${fn} impossible"; exit 1; }
 done
 # shellcheck disable=SC1090
@@ -343,6 +347,85 @@ grep -q 'pz.sh start' "$PZ_MOCK_PZ_LOG" \
     || ko "rollback sauté (Discord a bloqué)"
 MOCK_NOTIFY_EXIT=0
 SERVER_STOPPED_BY_MAINTENANCE=false
+
+# --- (4b) échec de log dans le filet EXIT -> reboot quand même (2A) ------------------
+echo "== (4b) log en échec, filet EXIT =="
+cat > "${MOCKBIN}/sudo" <<'MOCKEOF'
+#!/usr/bin/env bash
+echo "sudo $*" >> "${PZ_MOCK_SUDO_LOG:-/dev/null}"
+exit "${PZ_MOCK_SUDO_EXIT:-0}"
+MOCKEOF
+chmod +x "${MOCKBIN}/sudo"
+export PZ_MOCK_SUDO_LOG="${SANDBOX}/sudo.log" PZ_MOCK_SUDO_EXIT=0
+: > "$PZ_MOCK_SUDO_LOG"; : > "$PZ_MOCK_PZ_LOG"
+rm -f "$MAINT_STATE_FILE"
+set +e
+(
+    set -euo pipefail
+    trap restart_server_on_failure EXIT
+    MAINT_REBOOT_FORCED=true
+    MAINT_REBOOT_ATTEMPTED=false
+    MAINT_REBOOT_ACCEPTED=false
+    SERVER_STOPPED_BY_MAINTENANCE=true
+    MOCK_NOTIFY_EXIT=0
+    log() { return 1; }
+    false
+) >"${SANDBOX}/out4b.log" 2>&1
+RC_4B=$?
+set -e
+(( RC_4B == 1 )) && ok "log en échec : code d'erreur propagé (1)" || ko "log en échec : rc=$RC_4B (attendu 1)"
+grep -q 'sudo /sbin/reboot' "$PZ_MOCK_SUDO_LOG" \
+    && ok "log en échec : sudo /sbin/reboot appelé" \
+    || ko "log en échec : sudo jamais appelé (filet interrompu avant le reboot)"
+[[ "$(cat "$MAINT_STATE_FILE" 2>/dev/null || echo ABSENT)" == "FAILED" ]] \
+    && ok "log en échec : état FAILED écrit" \
+    || ko "log en échec : état FAILED absent"
+! grep -q 'pz.sh start' "$PZ_MOCK_PZ_LOG" \
+    && ok "log en échec : aucune reprise du service après reboot accepté" \
+    || ko "log en échec : reprise du service en concurrence avec le reboot"
+
+# --- (4c) échec de log dans maint_grace_expired -> reboot quand même (2A) ------------
+echo "== (4c) log en échec, délai de grâce écoulé =="
+: > "$PZ_MOCK_SUDO_LOG"
+set +e
+(
+    set -euo pipefail
+    MAINT_REBOOT_GRACE_SECONDS=60
+    MAINT_REBOOT_ACCEPTED=false
+    MOCK_NOTIFY_EXIT=0
+    log() { return 1; }
+    maint_grace_expired
+) >"${SANDBOX}/out4c.log" 2>&1
+RC_4C=$?
+set -e
+(( RC_4C == 0 )) && ok "grâce écoulée, log en échec : sortie 0 après reboot" || ko "grâce écoulée, log en échec : rc=$RC_4C (attendu 0)"
+grep -q 'sudo /sbin/reboot' "$PZ_MOCK_SUDO_LOG" \
+    && ok "grâce écoulée, log en échec : sudo /sbin/reboot appelé" \
+    || ko "grâce écoulée, log en échec : sudo jamais appelé"
+
+# --- (4d) reboot déjà accepté puis échec -> aucune reprise du service (2B) -----------
+echo "== (4d) reboot accepté, échec ensuite =="
+: > "$PZ_MOCK_SUDO_LOG"; : > "$PZ_MOCK_PZ_LOG"
+set +e
+(
+    set -euo pipefail
+    trap restart_server_on_failure EXIT
+    MAINT_REBOOT_FORCED=true
+    MAINT_REBOOT_ATTEMPTED=true
+    MAINT_REBOOT_ACCEPTED=true
+    SERVER_STOPPED_BY_MAINTENANCE=true
+    MOCK_NOTIFY_EXIT=0
+    false
+) >"${SANDBOX}/out4d.log" 2>&1
+RC_4D=$?
+set -e
+(( RC_4D == 1 )) && ok "reboot accepté : code d'erreur propagé (1)" || ko "reboot accepté : rc=$RC_4D (attendu 1)"
+! grep -q 'pz.sh start' "$PZ_MOCK_PZ_LOG" \
+    && ok "reboot accepté : aucune commande pz.sh start" \
+    || ko "reboot accepté : reprise du service lancée en concurrence avec le reboot"
+! grep -q 'sudo /sbin/reboot' "$PZ_MOCK_SUDO_LOG" \
+    && ok "reboot accepté : pas de second sudo reboot" \
+    || ko "reboot accepté : sudo reboot rappelé"
 
 # --- (5) validation finale ------------------------------------------------------------
 echo "== (5) validation finale =="

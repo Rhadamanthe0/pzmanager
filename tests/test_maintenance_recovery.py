@@ -392,7 +392,7 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         # Verrou flock réel du dossier runtime ; écrit l'événement de libération.
         directory=self.runtime/'pzmanager';directory.mkdir(mode=0o700,exist_ok=True)
         holder=subprocess.Popen(['python3','-c',HOLD_LOCK,str(directory/name),str(seconds),str(self.events)],stdout=subprocess.PIPE,text=True)
-        self.addCleanup(holder.wait);self.addCleanup(holder.kill)
+        self.addCleanup(holder.wait);self.addCleanup(holder.kill);self.addCleanup(holder.stdout.close)
         self.assertEqual(holder.stdout.readline().strip(),'held')
     def test_failed_service_without_process_still_reboots(self):
         # Cas du 16/12 : unité « failed » sans processus, arrêt non prouvé.

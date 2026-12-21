@@ -39,7 +39,7 @@ readonly MAINT_STATE_FILE="${PZ_MAINT_STATE_FILE:-$(maint_state_file)}"
 readonly MAINT_RECOVERY_FILE="${MAINT_STATE_FILE}.recovery_armed"
 maint_set_state() {
     printf '%s\n' "$1" > "${MAINT_STATE_FILE}" 2>/dev/null || true
-    log "État maintenance: $1"
+    log "État maintenance: $1" || true
 }
 maint_arm_recovery() {
     : > "${MAINT_RECOVERY_FILE}" 2>/dev/null || true
@@ -360,17 +360,22 @@ MAINT_STOP_ATTEMPTED=false
 # de secours du service ne joue que si ce redémarrage est refusé.
 MAINT_REBOOT_FORCED=false
 MAINT_REBOOT_ATTEMPTED=false
+# Posée dès que `sudo /sbin/reboot` est accepté : plus aucun chemin ne lance
+# alors la reprise du service, en concurrence avec le redémarrage déjà acquis.
+MAINT_REBOOT_ACCEPTED=false
 restart_server_on_failure() {
     local rc=$? require_offline=false
     (( rc == 0 )) && return 0
+    [[ "${MAINT_REBOOT_ACCEPTED:-false}" == true ]] && return "$rc"
     if [[ "${MAINT_REBOOT_FORCED:-false}" == true && "${MAINT_REBOOT_ATTEMPTED:-false}" != true ]]; then
         MAINT_REBOOT_ATTEMPTED=true
         log "ÉCHEC de la maintenance (code ${rc}) — redémarrage machine maintenu." || true
-        maint_set_state "FAILED"
+        maint_set_state "FAILED" || true
         notify "Maintenance en échec (code ${rc}) — redémarrage machine quand même." || true
         if sudo /sbin/reboot; then
+            MAINT_REBOOT_ACCEPTED=true
             # Le démarrage de la machine relance le service : pas de reprise.
-            maint_disarm_recovery
+            maint_disarm_recovery || true
             return "$rc"
         fi
         log "ERREUR: redémarrage machine refusé." || true
@@ -380,7 +385,7 @@ restart_server_on_failure() {
     fi
     [[ "$SERVER_STOPPED_BY_MAINTENANCE" == true ]] || require_offline=true
     log "ÉCHEC de la maintenance (code ${rc}) — vérification du redémarrage de secours." || true
-    maint_set_state "FAILED"
+    maint_set_state "FAILED" || true
     maint_restart_recovery "Reprise après échec de la maintenance" \
         "Maintenance interrompue par une erreur" "$require_offline" || true
     return "$rc"
@@ -431,13 +436,14 @@ maint_wait_locks() {
 # la machine redémarre quand même. Cette fonction porte seule le traitement
 # de l'opération encore en cours et des mises à jour non faites.
 maint_grace_expired() {
-    log "Verrou toujours occupé après ${MAINT_REBOOT_GRACE_SECONDS} s : maintenance non faite, redémarrage machine."
+    log "Verrou toujours occupé après ${MAINT_REBOOT_GRACE_SECONDS} s : maintenance non faite, redémarrage machine." || true
     notify "Maintenance non faite : opération en cours après le délai de grâce — redémarrage machine." || true
     if ! sudo /sbin/reboot; then
-        log "ERREUR: redémarrage machine refusé après le délai de grâce."
+        log "ERREUR: redémarrage machine refusé après le délai de grâce." || true
         notify "Redémarrage machine refusé après le délai de grâce — intervention manuelle requise." || true
         exit 1
     fi
+    MAINT_REBOOT_ACCEPTED=true
     exit 0
 }
 
@@ -568,9 +574,10 @@ main() {
         [[ "$SILENT_MODE" == true ]] || notify "Maintenance terminée - Redémarrage machine" || true
         MAINT_REBOOT_ATTEMPTED=true
         sudo /sbin/reboot
+        MAINT_REBOOT_ACCEPTED=true
         SERVER_STOPPED_BY_MAINTENANCE=false
-        maint_set_state "DONE"
-        maint_disarm_recovery
+        maint_set_state "DONE" || true
+        maint_disarm_recovery || true
     else
         log "Maintenance terminée, redémarrage du service..."
         local -a opts=()
