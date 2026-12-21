@@ -13,6 +13,7 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 source "${SCRIPT_DIR}/../lib/common.sh"
+source "${SCRIPT_DIR}/../lib/backup_content.sh"
 source_env
 
 # Bash lit les fichiers au fil de l'eau : une mise à jour pendant rsync peut
@@ -43,8 +44,10 @@ for arg in "$@"; do
     esac
 done
 
-# Valider répertoires
-validate_directory "${PZ_SOURCE_DIR}" "Répertoire source Zomboid"
+refuse_missing_world() {
+    notify "Sauvegarde refusée : le monde ou sa base a disparu de la source. Les anciennes sauvegardes sont gardées — intervention manuelle requise."
+    die "Monde ou base absent de la source : rien n'est publié ni supprimé."
+}
 
 # C1 : verrou monde AVANT le verrou backup (ordre WORLD -> spécifique,
 # réentrant : les snapshots --snapshot-only appelés PAR une opération qui
@@ -83,6 +86,12 @@ elif ! acquire_world_lock --try; then
         exit 0
     fi
 fi
+
+# Une copie sans monde pousserait les vrais snapshots hors de la rétention.
+# Contrôle sous verrou monde, et avant celui du répertoire : une source absente
+# doit alerter aussi.
+require_known_world "$PZ_SOURCE_DIR" || refuse_missing_world
+validate_directory "${PZ_SOURCE_DIR}" "Répertoire source Zomboid"
 
 # A forensic best-effort copy remains available during recovery. Only a
 # consistent recovery point requires a clean journal, under the WORLD lock.
@@ -205,6 +214,12 @@ backup_server_running() {
         && "$main" =~ ^[1-9][0-9]*$ && "$control" == 0 ]]
 }
 
+# Sans ce save, la copie part quand même : une copie ancienne vaut mieux que rien.
+save_not_sent() {
+    echo "BACKUP_SAVE_SKIPPED — $1"
+    notify "Commande save non envoyée au serveur avant la sauvegarde : la copie continue, mais le monde copié peut dater du dernier save réussi."
+}
+
 # Trigger in-game save if server is running (sauté en --snapshot-only et
 # --consistent : ce dernier exige le serveur arrêté et ne doit jamais écrire au
 # FIFO, même si le socket systemd existe et pourrait activer le service).
@@ -220,8 +235,11 @@ backup_server_running() {
 # -> micro-lag ressenti par tous les joueurs. À 5 min c'était 12 saves/heure ;
 # à 0 il n'en reste qu'un (celui-ci), au prix d'un RPO d'une heure — assouplir
 # le RPO était une décision admin explicite.
-if [[ "$SNAPSHOT_ONLY" != "1" && "$CONSISTENT" != "1" && -p "${PZ_CONTROL_PIPE}" ]] \
-    && backup_server_running; then
+if [[ "$SNAPSHOT_ONLY" == "1" || "$CONSISTENT" == "1" ]] || ! backup_server_running; then
+    :
+elif [[ ! -p "${PZ_CONTROL_PIPE}" ]]; then
+    save_not_sent "serveur en marche mais FIFO de contrôle absent."
+else
     # Préavis joueurs : le gel étant inévitable, on l'annonce pour qu'il soit
     # attendu plutôt que subi (0 = pas de préavis ni d'attente). On écrit
     # directement dans le FIFO comme pour le `save` ci-dessous, sans passer par
@@ -250,11 +268,11 @@ if [[ "$SNAPSHOT_ONLY" != "1" && "$CONSISTENT" != "1" && -p "${PZ_CONTROL_PIPE}"
     fi
 
     if ! backup_server_running; then
-        echo "BACKUP_SAVE_SKIPPED — JVM absente ou état indéterminé après le préavis ; aucune écriture FIFO."
+        save_not_sent "JVM absente ou état indéterminé après le préavis ; aucune écriture FIFO."
     elif timeout 10 bash -c 'printf "%s\n" save > "$1"' _ "$PZ_CONTROL_PIPE" 2>/dev/null; then
         sleep 60
     else
-        echo "Warning: Could not send save command (pipe timeout or server not responding)"
+        save_not_sent "écriture FIFO impossible (délai dépassé ou serveur muet)."
     fi
 fi
 
@@ -346,6 +364,8 @@ fi
 if [[ ! -d "${STAGING_PATH}/Saves" && ! -d "${STAGING_PATH}/db" && ! -d "${STAGING_PATH}/Server" ]]; then
     die "Backup invalide dans ${STAGING_PATH} : aucun répertoire Saves/db/Server — rien n'est publié."
 fi
+# La source a pu perdre son monde pendant la copie.
+require_known_world "$STAGING_PATH" || refuse_missing_world
 
 consistency_args=()
 [[ "$CONSISTENT" != 1 ]] || consistency_args+=(--required)
@@ -391,7 +411,8 @@ python3 "${SCRIPT_DIR}/../lib/world_transaction.py" sync --directory-only --worl
 #   - une granularité HORAIRE sur les dernières BACKUP_GFS_HOURLY_HOURS heures ;
 #   - 1 snapshot par fenêtre de 6 h jusqu'à BACKUP_GFS_SIXHOURLY_DAYS jours ;
 #   - 1 snapshot par jour jusqu'à BACKUP_GFS_DAILY_DAYS jours ;
-#   - au-delà : supprimé.
+#   - au-delà : supprimé, SAUF le snapshot le plus récent qui contient un monde
+#     et le plus récent qui contient une base, gardés quel que soit leur âge.
 # On traite du plus récent au plus ancien et on garde le 1er de chaque bucket
 # (= le plus récent de la fenêtre). BACKUP_PRUNE_DRY_RUN=1 => plan seul, sans rien
 # supprimer (pour inspecter la rétention sur un serveur vivant).
@@ -432,6 +453,13 @@ prune_gfs() {
 
     local sorted=() kept=0 dropped=0 e age bucket
     mapfile -t sorted < <(printf '%s\n' "${entries[@]}" | sort -t'|' -k1,1nr)
+    local last_world="" last_db=""
+    for e in "${sorted[@]}"; do
+        name=${e#*|}
+        [[ -n "$last_world" ]] || ! backup_has_world "${BACKUP_DIR}/${name}" || last_world="$name"
+        [[ -n "$last_db" ]] || ! backup_has_db "${BACKUP_DIR}/${name}" || last_db="$name"
+        [[ -z "$last_world" || -z "$last_db" ]] || break
+    done
     for e in "${sorted[@]}"; do
         epoch=${e%%|*}; name=${e#*|}
         age=$(( now - epoch ))
@@ -446,6 +474,9 @@ prune_gfs() {
         fi
         if [[ "$bucket" != "expired" && -z "${seen_bucket[$bucket]:-}" ]]; then
             seen_bucket[$bucket]=1; kept=$(( kept + 1 )); continue
+        fi
+        if [[ "$name" == "$last_world" || "$name" == "$last_db" ]]; then
+            kept=$(( kept + 1 )); continue
         fi
         if [[ "$dry" != "1" ]] && (( max_seconds > 0 && SECONDS - prune_started >= max_seconds )); then
             echo "Prune borné à ${max_seconds}s — surplus laissé au passage suivant."

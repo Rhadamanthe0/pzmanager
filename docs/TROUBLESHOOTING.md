@@ -263,6 +263,20 @@ backup, so you can roll back if needed. See [USAGE.md](USAGE.md#backups).
 
 ## Backups Not Working
 
+### Backup Refused: Missing World
+
+`BACKUP_WORLD_MISSING` means that `Saves/Multiplayer/<server name>/` or
+`db/<server name>.db` is missing from `PZ_SOURCE_DIR`, while the named snapshot
+still holds it. Backups and `pzm admin reset` stay refused until it is back.
+
+1. Leave the server stopped: starting it generates a blank world.
+2. Check `PZ_SOURCE_DIR` in `.env` and that its disk is mounted.
+3. If the data is really lost, [restore](#restore-zomboid-data) the snapshot
+   named in the message.
+
+If you want a new world instead, run `pzm server start`. The next backup then
+succeeds, and the old world follows normal retention.
+
 ### Check Timers
 
 ```bash

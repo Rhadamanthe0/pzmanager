@@ -149,6 +149,7 @@ Local hourly snapshots use **GFS retention** (`prune_gfs` in `dataBackup.sh`), n
 - **BACKUP_GFS_HOURLY_HOURS**: keep every hourly snapshot for this many hours (default 12)
 - **BACKUP_GFS_SIXHOURLY_DAYS**: then keep 1 per 6h up to this many days (default 3)
 - **BACKUP_GFS_DAILY_DAYS**: then keep 1 per day up to this many days (default 14); older is deleted
+- **Last world and last database**: the most recent snapshot holding a world and the most recent one holding a database are never deleted, whatever their age
 - **BACKUP_CPU_LIST**: optional CPU list used by the backup scope while the game runs (empty by default; host policy in [HOST_ENVIRONMENT](HOST_ENVIRONMENT.md)). Ignored when the JVM is proven absent.
 - **BACKUP_PRUNE_MAX_DELETE**: max snapshots deleted per run (default 15; 0 = unlimited). Deleting a hardlinked snapshot is hundreds of thousands of `unlink()`, costly even with hardlink deduplication — bounding it per run lets a large backlog drain over several hourly runs without exceeding `TimeoutStartSec` (2400s). The run is also single-instance (`flock`), so a long prune never overlaps the next hourly trigger.
 
@@ -183,7 +184,7 @@ export SYNC_BACKUPS_DIR="${PZ_DATA_DIR}/fullBackups"
 export OFFSITE_BACKUP_COUNT=7
 ```
 
-Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, mirrored off-site by a root **Syncthing** send-only folder. The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7).
+Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, mirrored off-site by a root **Syncthing** send-only folder. The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7). A ZIP without a world or a database (new server) deletes no earlier ZIP.
 
 **Default: plaintext, synchronized backups.** Without an AGE recipient, the
 ZIP is staged in `SYNC_BACKUPS_DIR`, validated, then published by same-filesystem
@@ -275,6 +276,13 @@ Full guide: [DISCORD_BOT.md](DISCORD_BOT.md).
 - `Zomboid/Saves/` - World saves
 - `Zomboid/db/` - Server database
 - `Zomboid/Server/` - Server configuration
+
+**Missing world**: the backup fails, sends an alert and deletes nothing when the
+active world or its database is missing while a local snapshot holds it. A new
+server that never had a world is still backed up. See
+[recovery](TROUBLESHOOTING.md#backup-refused-missing-world).
+
+**In-game save not sent**: the copy is still published and an alert is sent.
 
 **Location**: `~/pzmanager/data/dataBackups/backup_YYYY-MM-DD_HHhMMmSSs/`
 

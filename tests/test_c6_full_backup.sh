@@ -197,7 +197,8 @@ fresh_case() {
     rm -rf "$home" "$mgr" "$datadir" "$scripts" "$BKP" "$SYNC"
     mkdir -p "$home/.ssh" "$home/.config/systemd/user" "$datadir/setupTemplates" \
         "$scripts" "$mgr/versionning" "$BKP" "$SYNC"
-    mkdir -p "$BKP/snap1/Saves" "$BKP/snap1/db" "$BKP/snap1/Server"
+    mkdir -p "$BKP/snap1/Saves/Multiplayer/servertest" "$BKP/snap1/db" "$BKP/snap1/Server"
+    echo "map" > "$BKP/snap1/Saves/Multiplayer/servertest/map_0_0.bin"
     echo key > "$home/.ssh/id_ed25519.pub"
     echo unit > "$home/.config/systemd/user/svc.service"
     echo tpl > "$datadir/setupTemplates/tpl.txt"
