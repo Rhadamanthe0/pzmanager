@@ -586,6 +586,58 @@ os.execv('/usr/bin/sqlite3',['/usr/bin/sqlite3',*args])
         self.assertTrue(ledger.read_text().startswith(existing),'pre-existing ledger entries changed')
         self.assertIn('unknown-age;;2030-06-30 12:00:00',ledger.read_text())
         self.assertEqual(self.rows(self.players,'networkPlayers'),chars)
+    def test_purge_readonly_ledger_parent_skips_creation_date_init(self):
+        # Production au démarrage confiné : data/ est en lecture seule
+        # (ProtectSystem=strict), mais <parent>/pzmanager existe déjà.
+        # La purge ne doit pas appeler creationDateInit.sh (son chmod du
+        # verrou y échoue en EROFS) : elle le dit, et poursuit sans toucher
+        # ni au registre ni à la base. Vrai montage lecture seule requis.
+        ledger_parent=self.base/'ledger-data';ledger_parent.mkdir(mode=0o700)
+        (ledger_parent/'pzmanager').mkdir(mode=0o700)
+        ledger=ledger_parent/'whitelistLedger.csv'
+        initial=b'# username;steamid;created_at (ne jamais modifier une ligne existante)\nadmin;76561198000000001;2000-01-01\n'
+        ledger.write_bytes(initial);ledger.chmod(0o600)
+        env_path=self.repo/'.env'
+        env_path.write_text(env_path.read_text().replace(shlex.quote(str(self.base/'ledger.csv')),shlex.quote(str(ledger))))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('DELETE FROM whitelist');db.execute('DELETE FROM allowedsteamid')
+            db.execute("INSERT INTO whitelist VALUES(1,'admin','a','76561198000000001','2000-01-01','admin','Admin')")
+            db.execute("INSERT INTO whitelist VALUES(2,'kept','x','76561198000000003',date('now'),'user','Kept')")
+            db.execute("INSERT INTO whitelist VALUES(3,'never-connected','secret','76561198000000006',NULL,'user','Never')")
+            db.commit()
+        wrapper=self.base/'readonly-parent.sh'
+        wrapper.write_text("#!/usr/bin/env bash\nset -u\nparent=\"$1\";shift\nmount --bind \"$parent\" \"$parent\" || exit 99\nmount -o remount,ro,bind \"$parent\" || exit 99\n[[ ! -w \"$parent\" ]] || exit 99\nexec \"$@\"\n")
+        wrapper.chmod(0o700)
+        def in_readonly_namespace(*command):
+            return subprocess.run(['unshare','--mount','--propagation','private','bash',str(wrapper),str(ledger_parent),*command],env=self.env,text=True,capture_output=True,timeout=30)
+        probe=in_readonly_namespace('true')
+        if probe.returncode!=0:
+            raison='montage lecture seule impossible ici, scénario non exécuté : '+(probe.stdout+probe.stderr).strip()
+            print('SKIP: '+raison,flush=True)
+            self.skipTest(raison)
+        # Cas témoin, parent inscriptible : creationDateInit.sh est appelé
+        # et complète le registre (le compte jamais connecté y entre).
+        control=self.invoke('purgeInactivePlayers.sh')
+        control_out=control.stdout+control.stderr
+        self.assertEqual(control.returncode,0,control_out)
+        self.assertIn('never-connected;',ledger.read_text())
+        self.assertNotIn('Registre des dates en lecture seule ici',control_out)
+        self.assertNotIn('Verrou du registre non sûr',control_out)
+        self.assertNotIn('registre des dates non mis à jour',control_out)
+        # Même état initial, parent du registre rendu en lecture seule par
+        # un vrai montage : la purge saute la mise à jour du registre.
+        ledger.write_bytes(initial)
+        db_before=self.db.read_bytes();rows_before=self.rows(self.db,'whitelist')
+        readonly=in_readonly_namespace('bash',str(self.repo/'data/scripts/admin/purgeInactivePlayers.sh'))
+        readonly_out=readonly.stdout+readonly.stderr
+        self.assertEqual(readonly.returncode,0,readonly_out)
+        self.assertIn('Registre des dates en lecture seule ici (démarrage confiné du serveur)',readonly_out)
+        self.assertNotIn('Verrou du registre non sûr',readonly_out)
+        self.assertNotIn('registre des dates non mis à jour',readonly_out)
+        self.assertIn('Aucun compte inactif à purger.',readonly_out)
+        self.assertEqual(ledger.read_bytes(),initial)
+        self.assertEqual(self.db.read_bytes(),db_before)
+        self.assertEqual(self.rows(self.db,'whitelist'),rows_before)
     def test_purge_keeps_invalid_dates_and_accepts_native_calendar_dates(self):
         self.check_purge_calendar_dates()
     def test_interactive_purge_keeps_invalid_calendar_dates(self):
