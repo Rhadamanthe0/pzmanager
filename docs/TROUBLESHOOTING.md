@@ -115,6 +115,9 @@ establish shutdown progress; it cannot unblock an unprocessed command.
 
 A successful FIFO write proves submission, not execution.
 
+The service then stays `failed`. `pzm server restart` accepts this state when no
+game process remains; see "Server" in [USAGE.md](USAGE.md#server).
+
 ### Inspecting the stop
 
 ```bash

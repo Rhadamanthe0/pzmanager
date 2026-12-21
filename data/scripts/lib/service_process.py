@@ -56,6 +56,52 @@ def jvm_status(unit, cgroup_root=Path("/sys/fs/cgroup"), proc_root=Path("/proc")
     return {"pid": None, "service_state": "unknown", "invocation": None}
 
 
+def is_game(proc):
+    comm = (proc / "comm").read_text().strip()
+    return comm.startswith("ProjectZomboid") or (
+        comm == "java" and b"zombie.network.GameServer" in (proc / "cmdline").read_bytes())
+
+
+def stopped_without_process(state, cgroup_root=Path("/sys/fs/cgroup"), proc_root=Path("/proc")):
+    """Règle commune de pz.sh et de la maintenance avant un démarrage.
+
+    ``state`` vient de snapshot_consistency.probe. « inactive » garde son
+    prédicat. « failed » (jeu tué par systemd après TimeoutStopSec, crash)
+    vaut arrêté seulement si aucun processus ne reste dans le service et si
+    aucun jeu du même UID ne tourne ailleurs. Toute preuve illisible refuse.
+    Ce résultat ne certifie pas la cohérence du monde : sauvegardes
+    cohérentes, restauration et reset exigent toujours « inactive ».
+    """
+    from snapshot_consistency import stopped  # Le bot et la console n'en dépendent pas.
+    if stopped(state):
+        return True
+    if not stopped(dict(state, ActiveState="inactive" if state.get("ActiveState") == "failed" else "")):
+        return False
+    try:
+        fields = properties(state["unit"])
+        if (fields["ActiveState"] != "failed" or fields["MainPID"] != "0"
+                or fields["InvocationID"] != state["InvocationID"]):
+            return False
+        # systemd vide ControlGroup quand le cgroup n'existe plus.
+        group = fields["ControlGroup"]
+        if group:
+            if not group.startswith("/") or group == "/" or ".." in group.split("/"):
+                return False
+            path = cgroup_root / group.lstrip("/")
+            if path.exists() and any(file.read_text().split() for file in
+                                     [path / "cgroup.procs", *path.rglob("*/cgroup.procs")]):
+                return False
+        for proc in proc_root.iterdir():
+            try:
+                if proc.name.isdigit() and proc.stat().st_uid == os.getuid() and is_game(proc):
+                    return False
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # Processus terminé pendant la lecture.
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def find_in_group(group, uid, cgroup_root=Path("/sys/fs/cgroup"), proc_root=Path("/proc")):
     if not group.startswith("/") or group == "/" or ".." in group.split("/"):
         return None
@@ -75,10 +121,8 @@ def find_in_group(group, uid, cgroup_root=Path("/sys/fs/cgroup"), proc_root=Path
                           if line.startswith("0::")]
                 if len(groups) != 1 or not (groups[0] == group or groups[0].startswith(group + "/")):
                     continue
-                comm = (proc / "comm").read_text().strip()
-                if not comm.startswith("ProjectZomboid"):
-                    if comm != "java" or b"zombie.network.GameServer" not in (proc / "cmdline").read_bytes():
-                        continue
+                if not is_game(proc):
+                    continue
                 rss = int(status.get("VmRSS", "0 kB").split()[0])
                 if rss > best_rss:
                     best, best_rss = pid, rss

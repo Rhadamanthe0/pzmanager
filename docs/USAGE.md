@@ -89,6 +89,13 @@ refused; a timeout never authorizes an automatic kill. Inspect the journal befor
 deciding whether a direct systemd stop is appropriate (it may end in SIGKILL
 without a final save).
 
+`pzm server restart` and `pzm admin maintenance --no-reboot` treat a `failed` service as
+stopped only when its control group is empty and no game process of the same user
+is running. They log a warning, copy the world, then start the service. The copy is
+marked `best-effort`: the game may not have saved its last minutes. If a game
+process remains or a check cannot be read, they refuse to start. Consistent
+backups, restores and resets still require an `inactive` service.
+
 ## Backups
 
 ```bash

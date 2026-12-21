@@ -82,7 +82,7 @@ import json,os,sys
 from pathlib import Path
 if os.environ.get('MAINT_TEST_BUS_REFUSED')=='1':sys.exit(1)
 path=Path(os.environ['MAINT_TEST_SERVER_STATE']) if os.environ.get('MAINT_TEST_SERVER_STATE') else None
-state=json.loads(path.read_text()) if path else dict(LoadState='loaded',ActiveState='active' if os.environ.get('MAINT_TEST_ACTIVE','1')=='1' else 'inactive',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef')
+state=json.loads(path.read_text()) if path else dict(LoadState='loaded',ActiveState='active' if os.environ.get('MAINT_TEST_ACTIVE','1')=='1' else 'inactive',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef',ControlGroup='')
 args=sys.argv[1:]
 if path and os.environ.get('MAINT_TEST_ACTIVATE_ON_SHOW')=='1' and 'show' in args and state['ActiveState']=='activating':
  count=path.with_suffix('.shows');n=int(count.read_text())+1 if count.exists() else 1;count.write_text(str(n))
@@ -93,9 +93,10 @@ for action in ('stop','start'):
  if action in args:
   with open(os.environ['MAINT_TEST_EVENTS'],'a') as out:out.write(json.dumps(dict(kind='service',action=action))+'\\n')
   if action=='start' and os.environ.get('MAINT_TEST_REAL_START_RC'):sys.exit(int(os.environ['MAINT_TEST_REAL_START_RC']))
-  state.update(ActiveState='inactive' if action=='stop' else 'active',MainPID='0' if action=='stop' else '1234',ControlPID=os.environ.get('MAINT_TEST_STOP_CONTROL_PID','0') if action=='stop' else '0',SubState='dead' if action=='stop' else 'running')
+  state.update(ActiveState=os.environ.get('MAINT_TEST_STOP_STATE','inactive') if action=='stop' else 'active',MainPID='0' if action=='stop' else '1234',ControlPID=os.environ.get('MAINT_TEST_STOP_CONTROL_PID','0') if action=='stop' else '0',SubState='dead' if action=='stop' else 'running')
   path.write_text(json.dumps(state));sys.exit(0)
-keys=('ActiveState','SubState','MainPID','ControlPID') if any(a.startswith('--property=') for a in args) else tuple(state)
+requested=[key for i,a in enumerate(args) if a=='-p' and i+1<len(args) for key in args[i+1].split(',')]
+keys=('ActiveState','SubState','MainPID','ControlPID') if any(a.startswith('--property=') for a in args) else tuple(key for key in state if key in requested) if '--value' not in args and requested else tuple(state)
 for key in keys:print(key+'='+str(state[key]))
 ''')
         # Game readiness/notifications are external service boundaries. The
@@ -113,7 +114,7 @@ for key in keys:print(key+'='+str(state[key]))
         (self.repo/'.env').write_text('\n'.join(k+'='+shlex.quote(v) for k,v in vals.items())+'\n')
         self.env=dict(os.environ,PATH=str(self.bin)+':'+os.environ['PATH'],XDG_RUNTIME_DIR=str(self.runtime),PZ_MAINT_STATE_FILE=str(self.state),MAINT_TEST_EVENTS=str(self.events),MAINT_TEST_NOTES=str(self.notes),MAINT_TEST_BUDGET_RC='0')
         service=self.base/'service.json'
-        service.write_text(json.dumps(dict(LoadState='loaded',ActiveState='active',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef')))
+        service.write_text(json.dumps(dict(LoadState='loaded',ActiveState='active',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef',ControlGroup='')))
         self.env['MAINT_TEST_SERVER_STATE']=str(service)
     def tearDown(self):self.tmp.cleanup()
     def executable(self,path,text):path.write_text(text);path.chmod(0o700)
@@ -137,7 +138,7 @@ for key in keys:print(key+'='+str(state[key]))
     def real_stop_backup_chain(self):
         shutil.copy2(ROOT/'data/scripts/core/pz.sh',self.repo/'data/scripts/core/pz.sh')
         state=self.base/'service.json'
-        state.write_text(json.dumps(dict(LoadState='loaded',ActiveState='active',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef')))
+        state.write_text(json.dumps(dict(LoadState='loaded',ActiveState='active',SubState='running',MainPID='1234',ControlPID='0',InvocationID='0123456789abcdef0123456789abcdef',ControlGroup='')))
         self.env.update(MAINT_TEST_SERVER_STATE=str(state),PZ_BACKUP_CPU_SCOPED='1')
         self.executable(self.bin/'sleep','#!/bin/bash\nexit 0\n')
         self.executable(self.repo/'data/scripts/internal/sendCommand.sh','#!/bin/bash\necho "Players connected (0)"\n')
@@ -190,7 +191,7 @@ sys.exit(23)
     def test_ambiguous_initial_states_never_stop_or_mutate(self):
         state=self.real_stop_backup_chain()
         original=json.loads(state.read_text())
-        for active,main,control in [('failed','0','0'),('deactivating','1234','999'),('active','0','0'),('active','1234','999')]:
+        for active,main,control in [('failed','1234','0'),('deactivating','1234','999'),('active','0','0'),('active','1234','999')]:
             with self.subTest(active=active,main=main,control=control):
                 self.state.unlink(missing_ok=True)
                 Path(str(self.state)+'.recovery_armed').unlink(missing_ok=True)
@@ -409,11 +410,12 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.addCleanup(holder.wait);self.addCleanup(holder.kill);self.addCleanup(holder.stdout.close)
         self.assertEqual(holder.stdout.readline().strip(),'held')
     def test_failed_service_without_process_still_reboots(self):
-        # Cas du 16/12 : unité « failed » sans processus, arrêt non prouvé.
+        # Cas du 16/12 : unité « failed » sans processus. Elle vaut arrêtée ;
+        # l'échec de la sauvegarde garde le redémarrage machine.
         state=self.real_stop_backup_chain()
         state.write_text(json.dumps(dict(json.loads(state.read_text()),ActiveState='failed',SubState='failed',MainPID='0',ControlPID='0')))
         p=self.invoke()
-        self.assertIn('État serveur non prouvé',p.stdout+p.stderr)
+        self.assertTrue(any(e['kind']=='rsync' for e in self.recorded()),p.stdout+p.stderr)
         self.assert_forced_reboot(p)
         self.assertNotIn('État maintenance: SYSTEM',p.stdout)
     def test_unproven_stop_still_reboots(self):
