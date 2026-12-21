@@ -43,6 +43,8 @@ class MaintenanceRecovery(unittest.TestCase):
         self.executable(self.repo/'data/scripts/lib/shared_memory_budget.py', '''#!/usr/bin/env python3
 import os,sys
 command=sys.argv[1] if len(sys.argv)>1 else ''
+if command=='check' and os.environ.get('MAINT_TEST_BUDGET_CRASH')=='1':
+ print('Traceback (most recent call last):',file=sys.stderr);sys.exit(2)
 if command=='check' and os.environ.get('MAINT_TEST_BUDGET_RC','0')!='0':
  print('Budget partagé PZ refusé : double de banc (MAINT_TEST_BUDGET_RC).',file=sys.stderr);sys.exit(1)
 sys.exit(0)
@@ -551,6 +553,17 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.assertIn('Budget partagé PZ refusé',p.stdout)
         self.assertFalse(self.recorded(),p.stdout+p.stderr)
         self.assertEqual(self.messages(),'')
+    def test_budget_control_crash_without_verdict_still_reboots(self):
+        # Crash du contrôle (code 2, traceback) : aucun verdict émis, donc
+        # pas la branche décision 370. Le redémarrage dû a lieu, une fois.
+        self.env['MAINT_TEST_BUDGET_CRASH']='1'
+        (self.repo/'.env').unlink()
+        p=self.stop_post()
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertNotIn(self.BUDGET_REFUSED_LINE,p.stdout)
+        self.assertIn('sans verdict (code retour 2)',p.stdout)
+        self.assertIn('Traceback',p.stdout)
+        self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
     def test_refused_budget_does_not_wait_for_lock(self):
         self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='60'
         self.hold_lock('world.lock',60)

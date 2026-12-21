@@ -13,7 +13,7 @@
 # Il ne fait aucun travail de maintenance : il attend seulement les verrous
 # (délai de grâce partagé), puis lance `sudo /sbin/reboot`.
 #
-# Il ne fait rien dans les cas suivants :
+# Aucun redémarrage dans les cas suivants :
 #   - unité réussie ou script lancé hors systemd (SERVICE_RESULT absent) ;
 #   - redémarrage déjà accepté pour cette invocation (marqueur) ;
 #   - budget mémoire partagée refusé au nouveau contrôle (décision 370) :
@@ -41,7 +41,8 @@ fi
 # partagée est refusé, la maintenance n'a pas lieu et la machine ne
 # redémarre pas. systemd lance ce script dans l'unité, donc dans le même
 # cgroup pz.slice que l'ExecStartPre : refaire le contrôle réel donne le
-# même verdict que celui qui a refusé le démarrage. Ce contrôle précède la
+# même verdict que celui qui a refusé le démarrage, à réglage inchangé
+# depuis l'ExecStartPre. Ce contrôle précède la
 # lecture du mode : la ligne est écrite dans les deux modes, puisque la
 # maintenance n'a pas eu lieu dans aucun des deux.
 # Contrat de journal : la ligne de refus commence par le préfixe fixe ASCII
@@ -52,16 +53,26 @@ fi
 # sendDiscord.sh est bloqué par le même garde budget.
 # Sortie 0 : le refus est déjà porté par l'unité en échec et par cette ligne
 # de journal ; un échec de l'ExecStopPost n'ajouterait aucune action possible.
-if ! budget_refusal="$(python3 "${SCRIPT_DIR}/shared_memory_budget.py" check 2>&1 >/dev/null)"; then
-    budget_refusal="$(printf '%s' "${budget_refusal}" | head -n 1)"
-    if [[ -n "${budget_refusal}" ]]; then
-        log "Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas de redemarrage machine — ${budget_refusal}" || true
-    else
-        log "Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas de redemarrage machine" || true
-    fi
+# Seul un verdict du contrôle ouvre cette branche : code retour 1 ET première
+# ligne de stderr commençant par « Budget partagé PZ refusé : », le message
+# émis par shared_memory_budget.py. Tout autre échec du contrôle (traceback,
+# fichier ou interpréteur absent) n'est pas un refus du réglage : il est
+# journalisé sans le préfixe fixe, puis le chemin normal suit (lecture du
+# mode, attente des verrous, redémarrage si le mode le prévoit).
+budget_rc=0
+budget_refusal="$(python3 "${SCRIPT_DIR}/shared_memory_budget.py" check 2>&1 >/dev/null)" || budget_rc=$?
+budget_first_line="$(printf '%s' "${budget_refusal}" | head -n 1)"
+if [[ $budget_rc == 1 && "${budget_first_line}" == "Budget partagé PZ refusé : "* ]]; then
+    log "Maintenance PZ non faite : budget memoire partage pz.slice refuse, pas de redemarrage machine — ${budget_first_line}" || true
     exit 0
+elif [[ $budget_rc != 0 ]]; then
+    if [[ -n "${budget_first_line}" ]]; then
+        log "ERREUR: contrôle budget mémoire partagée sans verdict (code retour ${budget_rc}) — ${budget_first_line}" || true
+    else
+        log "ERREUR: contrôle budget mémoire partagée sans verdict (code retour ${budget_rc}), sans sortie d'erreur." || true
+    fi
 fi
-unset budget_refusal
+unset budget_rc budget_refusal budget_first_line
 
 # Mode lu dans un sous-shell : un .env absent ou invalide fait sortir
 # source_env (exit 1). Il ne doit pas annuler le redémarrage (défaut : true).
