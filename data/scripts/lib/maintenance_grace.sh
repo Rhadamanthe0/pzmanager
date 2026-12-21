@@ -48,7 +48,8 @@ maint_reboot_owner_file() {
 # accepté : l'ExecStopPost ne redemande pas ce redémarrage. Écrit seulement
 # à l'acceptation : un SIGKILL plus tôt laisse l'ExecStopPost redémarrer.
 # Hors systemd, rien à inscrire. Un échec d'écriture laisse l'ExecStopPost
-# redémarrer : au pire, une seconde demande de redémarrage.
+# redémarrer : au pire, une seconde demande de redémarrage. Ne renvoie
+# jamais d'échec.
 maint_claim_reboot() {
     [[ -n "${INVOCATION_ID:-}" ]] || return 0
     local owner
@@ -56,4 +57,5 @@ maint_claim_reboot() {
     if ! { mkdir -p "${owner%/*}" && printf '%s\n' "$INVOCATION_ID" > "$owner"; } 2>/dev/null; then
         log "AVERTISSEMENT: marqueur de redémarrage non écrit : ${owner}." || true
     fi
+    return 0
 }
