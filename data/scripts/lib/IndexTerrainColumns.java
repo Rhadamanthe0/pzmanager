@@ -95,9 +95,9 @@ public final class IndexTerrainColumns {
         modFolders.setAccessible(true);
         // PZ opens files only below its base (this private directory), its cache
         // and its mod folders, listed once at the first check. media/ is a link:
-        // list the installation too, then keep only the real mod folders.
+        // list its real directory too, then keep only the real mod folders.
         List<String> readable = new ArrayList<>(folders);
-        readable.add(Path.of("media").toRealPath().getParent().toString());
+        readable.add(Path.of("media").toRealPath().toString());
         modFolders.set(ZomboidFileSystem.instance, readable);
         ZomboidFileSystem.instance.validatePrefix("media");
         modFolders.set(ZomboidFileSystem.instance, folders);

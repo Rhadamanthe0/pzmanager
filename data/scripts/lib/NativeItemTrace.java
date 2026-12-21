@@ -15,8 +15,9 @@ public final class NativeItemTrace {
     public static final class Refusal extends Error {
         Refusal(String message) { super(message); }
     }
-    /** Verified save formats; anything else, including 250 and 252, is refused. */
-    public static boolean supports(int version) { return (version==249 || version==251 || version==253) && version<=zombie.iso.IsoWorld.getWorldVersion(); }
+    /** Verified save formats; anything else, including 250 and 252, is refused.
+     * Formats 249/251/253 require a JAR whose world version reaches 253 (PZ 42.23). */
+    public static boolean supports(int version) { int jar=zombie.iso.IsoWorld.getWorldVersion(); return jar>=253 && (version==249 || version==251 || version==253) && version<=jar; }
     public static void begin(ByteBuffer input,int version) {
         if(root!=null) throw new Refusal("Nested storage validation");
         if(!supports(version)) throw new Refusal("Unsupported storage version "+version);

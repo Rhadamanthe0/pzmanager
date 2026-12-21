@@ -146,7 +146,7 @@ public final class ValidateWritingRecords {
   int books=0,bags=0,corpses=0;
   for(int i=0;i<records.length();i++){
    JSONObject r=records.getJSONObject(i);int version=r.getInt("worldVersion"),offset=r.optInt("bodyOffset",7);String kind=r.getString("class");
-   check((version==249||version==251||version==253) && version<=zombie.iso.IsoWorld.getWorldVersion(),"Unsupported world version "+version);
+   check(zombie.iso.IsoWorld.getWorldVersion()>=253 && (version==249||version==251||version==253) && version<=zombie.iso.IsoWorld.getWorldVersion(),"Unsupported world version "+version);
    byte[] a=Files.readAllBytes(Path.of(r.getString("before"))),b=Files.readAllBytes(Path.of(r.getString("after")));
    check(Arrays.equals(Arrays.copyOfRange(a,4,7),Arrays.copyOfRange(b,4,7)),"Registry ID or save subtype changed");
    InventoryItem before=load(a,version,offset,kind),after=load(b,version,offset,kind);

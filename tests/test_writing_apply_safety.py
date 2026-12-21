@@ -96,7 +96,7 @@ class WritingEnvelopes(unittest.TestCase):
             writing.clean_blob(blob,None,chunk=True,native_records=replay)
 
     def corpse_chunk(self, dirty=True, version=253):
-        """A real 42.23 corpse item: length, WVER, version, then nested items."""
+        """Synthetic fixture with fabricated native records: corpse item, length, WVER, version, nested items."""
         bag=item(2,200,b'BAG:'+struct.pack('>i',1)+item(1,111,b'BOOK:'+document(dirty))+b':END')
         body=b'WVER'+struct.pack('>i',251)+b'BODY:'+bag+b':WORN'
         data=b'\0'*16+item(9,300,b'BASE:'+struct.pack('>i',len(body))+body+b':TAIL')+b'WORLD-TAIL'
