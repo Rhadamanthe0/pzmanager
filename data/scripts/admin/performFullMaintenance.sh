@@ -399,7 +399,7 @@ maint_reboot_requested() {
 }
 
 # Délai de grâce et attente des verrous : partagés avec le garde budget
-# de pz-maintenance.service (lib/maintenance_budget_reboot.sh).
+# de pz-maintenance.service (lib/maintenance_reboot_guard.sh).
 source "${SCRIPT_DIR}/../lib/maintenance_grace.sh"
 
 # Délai de grâce écoulé, verrou toujours occupé : la maintenance n'a pas lieu,
@@ -407,7 +407,9 @@ source "${SCRIPT_DIR}/../lib/maintenance_grace.sh"
 # de l'opération encore en cours et des mises à jour non faites.
 maint_grace_expired() {
     log "Verrou toujours occupé après ${MAINT_REBOOT_GRACE_SECONDS} s : maintenance non faite, redémarrage machine." || true
-    notify "Maintenance non faite : opération en cours après le délai de grâce — redémarrage machine." || true
+    # Décision 365 du directeur : le redémarrage coupe l'opération encore en
+    # cours, avec une alerte au directeur.
+    notify "Maintenance non faite : délai de grâce écoulé, l'opération en cours est coupée par le redémarrage machine." || true
     if ! sudo /sbin/reboot; then
         log "ERREUR: redémarrage machine refusé après le délai de grâce." || true
         notify "Redémarrage machine refusé après le délai de grâce — intervention manuelle requise." || true
@@ -464,6 +466,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 if maint_reboot_requested; then
+    # Cette exécution traite le redémarrage : l'ExecStopPost n'en relance pas.
+    maint_claim_reboot
     # Un verrou occupé reporte la maintenance, sans annuler le redémarrage.
     maint_wait_locks || maint_grace_expired
     MAINT_REBOOT_FORCED=true

@@ -455,7 +455,8 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.assertIn('maintenance non faite, redémarrage machine',p.stdout)
         self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
         self.assertFalse([e for e in self.recorded() if e['kind'] in {'pz','service','released'}])
-        self.assertIn('délai de grâce',self.messages())
+        # Décision 365 : alerte au directeur quand le redémarrage coupe l'opération.
+        self.assertIn("délai de grâce écoulé, l'opération en cours est coupée par le redémarrage machine",self.messages())
     def test_refused_reboot_after_grace_fails_loudly(self):
         self.env.update(PZ_MAINT_REBOOT_GRACE_SECONDS='1',MAINT_TEST_REBOOT_RC='7')
         self.hold_lock('world.lock',60)
@@ -477,63 +478,106 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.assertIn('--reason attend un texte',p.stderr)
         self.assertFalse(self.recorded())
 
-    # --- Budget pz.slice refusé par ExecStartPre (référentiel §2 Maintenance) ---
-    def budget_guard(self,check_rc,result='exit-code',timeout=20):
-        # Seul le contrôle « check » est une frontière : les autres commandes
-        # (identity de source_env) restent celles de la vraie bibliothèque.
-        lib=self.repo/'data/scripts/lib'
-        real=lib/'shared_memory_budget_real.py'
-        if not real.exists():
-            (lib/'shared_memory_budget.py').rename(real)
-            self.executable(lib/'shared_memory_budget.py','import os,runpy,sys\nif sys.argv[1:2]==["check"]:sys.exit(int(os.environ["MAINT_TEST_BUDGET_RC"]))\nrunpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)),"shared_memory_budget_real.py"),run_name="__main__")\n')
-        env=dict(self.env,MAINT_TEST_BUDGET_RC=str(check_rc))
+    # --- Échec avant la prise en charge du redémarrage (référentiel §2) ---
+    INVOCATION='feedfacefeedfacefeedfacefeedface'
+    def stop_post(self,result='exit-code',invocation=INVOCATION,timeout=20):
+        """Lance l'ExecStopPost comme systemd : SERVICE_RESULT et INVOCATION_ID."""
+        env=dict(self.env)
         if result is not None:env['SERVICE_RESULT']=result
-        return subprocess.run([str(self.repo/'data/scripts/lib/maintenance_budget_reboot.sh')],env=env,capture_output=True,text=True,timeout=timeout)
-    def test_unit_runs_budget_guard_after_failed_start(self):
+        if invocation is not None:env['INVOCATION_ID']=invocation
+        return subprocess.run([str(self.repo/'data/scripts/lib/maintenance_reboot_guard.sh')],env=env,capture_output=True,text=True,timeout=timeout)
+    def unit_run(self,check_rc,**stop):
+        """Séquence de pz-maintenance.service : ExecStartPre (garde budget,
+        frontière simulée), ExecStart si le garde passe, puis ExecStopPost."""
+        start=None
+        if check_rc==0:
+            self.env['INVOCATION_ID']=self.INVOCATION
+            start=self.invoke()
+            del self.env['INVOCATION_ID']
+        result='success' if start is not None and start.returncode==0 else 'exit-code'
+        return start,self.stop_post(result,**stop)
+    def owner_file(self):return self.runtime/'pzmanager/maintenance.reboot_owner'
+    def test_unit_runs_reboot_guard_after_failed_start(self):
         unit=(ROOT/'data/setupTemplates/pz-maintenance.service').read_text().splitlines()
-        self.assertIn('ExecStopPost=%h/pzmanager/data/scripts/lib/maintenance_budget_reboot.sh',unit)
+        self.assertIn('ExecStopPost=%h/pzmanager/data/scripts/lib/maintenance_reboot_guard.sh',unit)
         self.assertIn('TimeoutStopSec=35min',unit)
-        self.assertTrue(os.access(ROOT/'data/scripts/lib/maintenance_budget_reboot.sh',os.X_OK))
+        self.assertTrue(os.access(ROOT/'data/scripts/lib/maintenance_reboot_guard.sh',os.X_OK))
     def test_refused_budget_still_reboots(self):
-        p=self.budget_guard(1)
+        _,p=self.unit_run(1)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
-        self.assertIn('budget pz.slice refusé',p.stdout)
-        self.assertIn('budget mémoire pz.slice refusé',self.messages())
+        self.assertIn('redémarrage machine maintenu',p.stdout)
+        # Seul l'appel est prouvé : le vrai sendDiscord.sh passe par le même
+        # garde budget et n'envoie rien quand ce budget est refusé.
+        self.assertIn('Maintenance non faite (résultat systemd : exit-code)',self.messages())
         self.assertFalse([e for e in self.recorded() if e['kind'] in {'pz','service'}])
-    def test_accepted_budget_leaves_reboot_to_maintenance(self):
-        for result in ('exit-code','success'):
-            p=self.budget_guard(0,result)
-            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
-        self.assertFalse(self.recorded())
-    def test_budget_guard_ignores_success_and_manual_runs(self):
+    def test_accepted_budget_reboots_once(self):
+        start,p=self.unit_run(0)
+        self.assertEqual(start.returncode,0,start.stdout+start.stderr)
+        self.assertEqual(self.owner_file().read_text().strip(),self.INVOCATION)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(len(self.reboots()),1,start.stdout+p.stdout)
+    def test_failed_maintenance_after_claim_reboots_once(self):
+        self.env['MAINT_TEST_STEAM_RC']='5'
+        start,p=self.unit_run(0)
+        self.assertNotEqual(start.returncode,0,start.stdout+start.stderr)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(len(self.reboots()),1,start.stdout+p.stdout)
+    def test_shutdown_after_accepted_reboot_does_not_reboot_again(self):
+        self.env['INVOCATION_ID']=self.INVOCATION
+        start=self.invoke()
+        del self.env['INVOCATION_ID']
+        self.assertEqual(start.returncode,0,start.stdout+start.stderr)
+        p=self.stop_post('signal')
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(len(self.reboots()),1)
+    def test_invalid_env_before_claim_still_reboots(self):
+        with (self.repo/'.env').open('a') as out:out.write('PZ_DB_PATH=/elsewhere.db\n')
+        start,p=self.unit_run(0)
+        self.assertNotEqual(start.returncode,0,start.stdout+start.stderr)
+        self.assertFalse(self.owner_file().exists())
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
+    def test_missing_env_still_reboots(self):
+        (self.repo/'.env').unlink()
+        _,p=self.unit_run(1)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
+    def test_other_invocation_marker_does_not_suppress_reboot(self):
+        self.owner_file().parent.mkdir(parents=True,exist_ok=True)
+        self.owner_file().write_text('0'*32+'\n')
+        _,p=self.unit_run(1)
+        self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
+    def test_reboot_guard_ignores_success_and_manual_runs(self):
         for result in ('success',None):
-            p=self.budget_guard(1,result)
+            p=self.stop_post(result)
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertFalse(self.recorded())
     def test_refused_budget_service_only_mode_unchanged(self):
         with (self.repo/'.env').open('a') as out:out.write('REBOOT_ON_MAINTENANCE=false\n')
-        p=self.budget_guard(1)
+        _,p=self.unit_run(1)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertFalse(self.recorded())
     def test_refused_budget_waits_for_lock_then_reboots(self):
         self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='60'
         self.hold_lock('world.lock',2)
-        p=self.budget_guard(1,timeout=90)
+        _,p=self.unit_run(1,timeout=90)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual([e['kind'] for e in self.recorded()],['released','sudo'],p.stdout+p.stderr)
     def test_refused_budget_lock_past_grace_still_reboots(self):
         self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='2'
         self.hold_lock('world.lock',60)
-        p=self.budget_guard(1,timeout=60)
+        _,p=self.unit_run(1,timeout=60)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('Verrou toujours occupé après 2 s',p.stdout)
         self.assertEqual(self.reboots(),[(None,False)])
+        self.assertIn("l'opération en cours est coupée par le redémarrage machine",self.messages())
     def test_refused_budget_refused_reboot_fails_loudly(self):
         self.env['MAINT_TEST_REBOOT_RC']='7'
-        p=self.budget_guard(1)
+        _,p=self.unit_run(1)
         self.assertEqual(p.returncode,1,p.stdout+p.stderr)
         self.assertEqual(self.reboots(),[(None,False)])
+        # Appel seulement : voir test_refused_budget_still_reboots.
         self.assertIn('intervention manuelle requise',self.messages())
 
 if __name__=='__main__':

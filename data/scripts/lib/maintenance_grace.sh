@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # maintenance_grace.sh - Délai de grâce du redémarrage machine de maintenance.
 # Sourcé après common.sh par admin/performFullMaintenance.sh et par
-# lib/maintenance_budget_reboot.sh : un verrou occupé reporte le redémarrage
+# lib/maintenance_reboot_guard.sh : un verrou occupé reporte le redémarrage
 # demandé, au plus MAINT_REBOOT_GRACE_SECONDS, sans jamais l'annuler.
 # Délai de grâce du redémarrage machine : 30 minutes (décision du directeur).
 # PZ_MAINT_REBOOT_GRACE_SECONDS peut seulement le raccourcir (tests).
@@ -35,4 +35,23 @@ maint_wait_locks() {
         fi
         sleep $(( left < MAINT_LOCK_POLL_SECONDS ? left : MAINT_LOCK_POLL_SECONDS ))
     done
+}
+
+# Marqueur de prise en charge du redémarrage, lu par l'ExecStopPost
+# (lib/maintenance_reboot_guard.sh). Il vit dans le runtime : un redémarrage
+# l'efface.
+maint_reboot_owner_file() {
+    printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pzmanager/maintenance.reboot_owner"
+}
+
+# Inscrit l'INVOCATION_ID de l'unité : cette exécution traite elle-même le
+# redémarrage. Hors systemd, rien à inscrire. Un échec d'écriture laisse
+# l'ExecStopPost redémarrer : au pire, une seconde demande de redémarrage.
+maint_claim_reboot() {
+    [[ -n "${INVOCATION_ID:-}" ]] || return 0
+    local owner
+    owner="$(maint_reboot_owner_file)"
+    if ! { mkdir -p "${owner%/*}" && printf '%s\n' "$INVOCATION_ID" > "$owner"; } 2>/dev/null; then
+        log "AVERTISSEMENT: marqueur de redémarrage non écrit : ${owner}." || true
+    fi
 }

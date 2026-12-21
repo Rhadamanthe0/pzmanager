@@ -294,7 +294,9 @@ Do not lower the cgroup limit around an already running 20 GiB heap.
    shutdown and backup. `pzm install budget` archives the current units/drop-ins
    and installs only the shared slice and placement/preflight drop-ins. It
    reloads and checks the effective guards, without starting a game or running
-   Steam. Preserve CPU/priority customizations; remove an old override that
+   Steam. The `pz-maintenance.service` drop-in also adds the reboot fallback
+   (`ExecStopPost`, see ARCHITECTURE.md): re-run the command after an update
+   that changes it. Preserve CPU/priority customizations; remove an old override that
    resets ExecStartPre only after archival and review of its successor.
 4. Start once. The blocking preflight requires the actual shared parent20G,
    swap0 and a coherent16G heap. Read back pz.slice kernel limits and the
@@ -355,7 +357,8 @@ unifiée : une slice utilisateur ne peut pas agréger deux gestionnaires.
 
 Pour une installation existante, `pzm install budget` pose uniquement le parent
 et les drop-ins de placement/garde après archivage privé et arrêt de tous les
-services PZ. Il conserve les unités locales, les autres drop-ins, le monde,
+services PZ. Le drop-in de `pz-maintenance.service` ajoute aussi le redémarrage
+machine de secours (`ExecStopPost`). Il conserve les unités locales, les autres drop-ins, le monde,
 `.env`, les mods et le JSON JVM ; il ne télécharge rien et ne démarre aucun
 service. Le code fusionné doit être déployé avant cette commande. Une migration
 nécessite ensuite un seul redémarrage planifié du jeu, puis la restauration
