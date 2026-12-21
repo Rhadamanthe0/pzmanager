@@ -13,6 +13,12 @@ UNITS = ["zomboid.service", "zomboid_logger.service", "pz-discord-bot.service",
          "pz-heapcheck.service", "pz-stallwatch.service", "pz-creation-date-init.service"]
 GUARD = ("[Service]\nSlice=pz.slice\n"
          "ExecStartPre=/usr/bin/python3 %h/pzmanager/data/scripts/lib/shared_memory_budget.py check\n")
+# Maintenance seule : un garde refusé ne doit pas annuler le redémarrage machine
+# (référentiel §2). La ligne vide remet la liste ExecStopPost à zéro : le
+# drop-in reste idempotent si l'unité de base porte déjà la ligne du modèle.
+MAINTENANCE_REBOOT = ("ExecStopPost=\n"
+                      "ExecStopPost=%h/pzmanager/data/scripts/lib/maintenance_reboot_guard.sh\n"
+                      "TimeoutStopSec=35min\n")
 
 
 def snapshot(path):
@@ -39,7 +45,8 @@ def install(templates, unit_dir, archive_root):
     targets = {unit_dir / "pz.slice": (templates / "pz.slice").read_bytes()}
     for unit in UNITS:
         if (unit_dir / unit).exists():
-            targets[unit_dir / (unit + ".d") / "90-pz-shared-budget.conf"] = GUARD.encode()
+            guard = GUARD + (MAINTENANCE_REBOOT if unit == "pz-maintenance.service" else "")
+            targets[unit_dir / (unit + ".d") / "90-pz-shared-budget.conf"] = guard.encode()
     if (unit_dir / "zomboid.socket").exists():
         targets[unit_dir / "zomboid.socket.d" / "90-pz-shared-budget.conf"] = b"[Socket]\nSlice=pz.slice\n"
     # Les anciens réglages restent en place et sont archivés sans être écrasés.

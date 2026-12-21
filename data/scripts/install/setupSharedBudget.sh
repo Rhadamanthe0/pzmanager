@@ -43,5 +43,9 @@ for unit in zomboid.service zomboid_logger.service pz-discord-bot.service \
         die "Garde effectif absent après reload : $unit (archive conservée)."
     fi
     [[ "$pre" != *"--planned-limit"* ]] || die "Validation hors service interdite dans ExecStartPre : $unit"
+    if [[ "$unit" == pz-maintenance.service ]]; then
+        [[ "$(systemctl --user show "$unit" -p ExecStopPost --value)" == *"maintenance_reboot_guard.sh"* ]] \
+            || die "Redémarrage de secours effectif absent après reload : $unit (archive conservée)."
+    fi
 done
 echo 'Budget partagé installé ; aucun service démarré. Vérifier les cgroups après reprise planifiée.'

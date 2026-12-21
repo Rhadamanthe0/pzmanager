@@ -39,7 +39,7 @@ readonly MAINT_STATE_FILE="${PZ_MAINT_STATE_FILE:-$(maint_state_file)}"
 readonly MAINT_RECOVERY_FILE="${MAINT_STATE_FILE}.recovery_armed"
 maint_set_state() {
     printf '%s\n' "$1" > "${MAINT_STATE_FILE}" 2>/dev/null || true
-    log "État maintenance: $1"
+    log "État maintenance: $1" || true
 }
 maint_arm_recovery() {
     : > "${MAINT_RECOVERY_FILE}" 2>/dev/null || true
@@ -144,76 +144,6 @@ validate_final_start() {
     fi
     return 0
 }
-
-# Acquire lock
-# C1 : verrou monde D'ABORD (ordre WORLD -> MAINTENANCE, réentrant pour les
-# enfants pz.sh/dataBackup.sh qui participent au lieu de se bloquer). Tenu
-# pendant TOUTE la maintenance : start/stop, backup --required, wipe, restore
-# ou reset concurrents sont exclus. Sémantique de skip conservée (exit 0).
-if ! acquire_world_lock --try; then
-    echo "[$(date +'%H:%M:%S')] Opération monde déjà en cours, maintenance ignorée."
-    exit 0
-fi
-if ! try_acquire_maintenance_lock; then
-    echo "[$(date +'%H:%M:%S')] Maintenance already running, skipping."
-    release_world_lock
-    exit 0
-fi
-
-# Parse arguments
-DELAY="30m"
-SILENT_MODE=false
-AUTOMATIC_MODE=false
-NO_REBOOT=false
-MAINTENANCE_REASON="Maintenance"
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --silent)
-            SILENT_MODE=true
-            shift
-            ;;
-        --automatic)
-            AUTOMATIC_MODE=true
-            shift
-            ;;
-        --no-reboot)
-            # Force le redémarrage du SERVICE seul, jamais la machine, quel que
-            # soit REBOOT_ON_MAINTENANCE. Utilisé par le déclenchement sur MAJ de
-            # build PZ (triggerMaintenanceOnModUpdate.sh) : une MAJ de build ne
-            # justifie pas un reboot machine (contrairement au noyau de la mise à
-            # jour nocturne de l'hôte).
-            NO_REBOOT=true
-            shift
-            ;;
-        --reason)
-            # Garde explicite : sans elle, un « --reason » final sans texte sortait
-            # sur « $2 : variable sans liaison » (set -u) au lieu d'un message utile.
-            [[ $# -ge 2 ]] || die "--reason attend un texte (ex: --reason \"Montée de RAM\")"
-            MAINTENANCE_REASON="$2"
-            shift 2
-            ;;
-        --reason=*)
-            MAINTENANCE_REASON="${1#--reason=}"
-            shift
-            ;;
-        30m|15m|5m|2m|30s|now|auto)
-            DELAY="$1"
-            shift
-            ;;
-        *)
-            shift
-            ;;
-    esac
-done
-
-cd "${PZ_HOME}"
-
-readonly MAINT_LOG="${LOG_MAINTENANCE_DIR}/maintenance_$(date +'%Y-%m-%d_%Hh%Mm%S').log"
-ensure_directory "${LOG_MAINTENANCE_DIR}"
-# Journal créé d'emblée en 600 (même idiome que generate_admin_password) : un
-# `tee` appliquerait l'umask (644) alors que le log mentionne le compte Steam.
-install -m 600 /dev/null "${MAINT_LOG}"
-exec > >(tee -a "${MAINT_LOG}") 2>&1
 
 stop_server() {
     # NB délai : le wait_for_server_ready de pz.sh attend le boot COURANT (frame
@@ -425,21 +355,148 @@ update_self() {
 # l'erreur, et on prévient.
 SERVER_STOPPED_BY_MAINTENANCE=false
 MAINT_STOP_ATTEMPTED=false
+# Redémarrage machine demandé : tout échec après la prise des verrous
+# redémarre quand même la machine (référentiel §2, Maintenance). Le filet
+# de secours du service ne joue que si ce redémarrage est refusé.
+MAINT_REBOOT_FORCED=false
+MAINT_REBOOT_ATTEMPTED=false
+# Posée dès que `sudo /sbin/reboot` est accepté : plus aucun chemin ne lance
+# alors la reprise du service, en concurrence avec le redémarrage déjà acquis.
+MAINT_REBOOT_ACCEPTED=false
 restart_server_on_failure() {
     local rc=$? require_offline=false
     (( rc == 0 )) && return 0
+    [[ "${MAINT_REBOOT_ACCEPTED:-false}" == true ]] && return "$rc"
+    if [[ "${MAINT_REBOOT_FORCED:-false}" == true && "${MAINT_REBOOT_ATTEMPTED:-false}" != true ]]; then
+        MAINT_REBOOT_ATTEMPTED=true
+        log "ÉCHEC de la maintenance (code ${rc}) — redémarrage machine maintenu." || true
+        maint_set_state "FAILED" || true
+        notify "Maintenance en échec (code ${rc}) — redémarrage machine quand même." || true
+        if sudo /sbin/reboot; then
+            MAINT_REBOOT_ACCEPTED=true
+            maint_claim_reboot || true
+            # Le démarrage de la machine relance le service : pas de reprise.
+            maint_disarm_recovery || true
+            return "$rc"
+        fi
+        log "ERREUR: redémarrage machine refusé." || true
+    fi
     if [[ "$SERVER_STOPPED_BY_MAINTENANCE" != true && "${MAINT_STOP_ATTEMPTED:-false}" != true ]]; then
         return "$rc"
     fi
     [[ "$SERVER_STOPPED_BY_MAINTENANCE" == true ]] || require_offline=true
     log "ÉCHEC de la maintenance (code ${rc}) — vérification du redémarrage de secours." || true
-    maint_set_state "FAILED"
+    maint_set_state "FAILED" || true
     maint_restart_recovery "Reprise après échec de la maintenance" \
         "Maintenance interrompue par une erreur" "$require_offline" || true
     return "$rc"
 }
 
 trap restart_server_on_failure EXIT
+
+# Redémarrage machine demandé : ni --no-reboot, ni REBOOT_ON_MAINTENANCE=false.
+maint_reboot_requested() {
+    [[ "$NO_REBOOT" != true && "${REBOOT_ON_MAINTENANCE:-true}" == true ]]
+}
+
+# Délai de grâce et attente des verrous : partagés avec le garde budget
+# de pz-maintenance.service (lib/maintenance_reboot_guard.sh).
+source "${SCRIPT_DIR}/../lib/maintenance_grace.sh"
+
+# Délai de grâce écoulé, verrou toujours occupé : la maintenance n'a pas lieu,
+# la machine redémarre quand même. Cette fonction porte seule le traitement
+# de l'opération encore en cours et des mises à jour non faites.
+maint_grace_expired() {
+    log "Verrou toujours occupé après ${MAINT_REBOOT_GRACE_SECONDS} s : maintenance non faite, redémarrage machine." || true
+    # Décision 365 du directeur : le redémarrage coupe l'opération encore en
+    # cours, avec une alerte au directeur.
+    notify "Maintenance non faite : délai de grâce écoulé, l'opération en cours est coupée par le redémarrage machine." || true
+    if ! sudo /sbin/reboot; then
+        log "ERREUR: redémarrage machine refusé après le délai de grâce." || true
+        notify "Redémarrage machine refusé après le délai de grâce — intervention manuelle requise." || true
+        exit 1
+    fi
+    MAINT_REBOOT_ACCEPTED=true
+    maint_claim_reboot || true
+    exit 0
+}
+
+# Arguments lus avant tout verrou : une erreur d'usage ne redémarre rien.
+DELAY="30m"
+SILENT_MODE=false
+AUTOMATIC_MODE=false
+NO_REBOOT=false
+MAINTENANCE_REASON="Maintenance"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --silent)
+            SILENT_MODE=true
+            shift
+            ;;
+        --automatic)
+            AUTOMATIC_MODE=true
+            shift
+            ;;
+        --no-reboot)
+            # Force le redémarrage du SERVICE seul, jamais la machine, quel que
+            # soit REBOOT_ON_MAINTENANCE. Utilisé par le déclenchement sur MAJ de
+            # build PZ (triggerMaintenanceOnModUpdate.sh) : une MAJ de build ne
+            # justifie pas un reboot machine (contrairement au noyau de la mise à
+            # jour nocturne de l'hôte).
+            NO_REBOOT=true
+            shift
+            ;;
+        --reason)
+            # Garde explicite : sans elle, un « --reason » final sans texte sortait
+            # sur « $2 : variable sans liaison » (set -u) au lieu d'un message utile.
+            [[ $# -ge 2 ]] || die "--reason attend un texte (ex: --reason \"Montée de RAM\")"
+            MAINTENANCE_REASON="$2"
+            shift 2
+            ;;
+        --reason=*)
+            MAINTENANCE_REASON="${1#--reason=}"
+            shift
+            ;;
+        30m|15m|5m|2m|30s|now|auto)
+            DELAY="$1"
+            shift
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
+if maint_reboot_requested; then
+    # Un verrou occupé reporte la maintenance, sans annuler le redémarrage.
+    maint_wait_locks || maint_grace_expired
+    MAINT_REBOOT_FORCED=true
+else
+    # Redémarrage du service seul : un verrou occupé annule toujours la
+    # maintenance (comportement inchangé).
+    # C1 : verrou monde D'ABORD (ordre WORLD -> MAINTENANCE, réentrant pour les
+    # enfants pz.sh/dataBackup.sh qui participent au lieu de se bloquer). Tenu
+    # pendant TOUTE la maintenance : start/stop, backup --required, wipe, restore
+    # ou reset concurrents sont exclus. Sémantique de skip conservée (exit 0).
+    if ! acquire_world_lock --try; then
+        echo "[$(date +'%H:%M:%S')] Opération monde déjà en cours, maintenance ignorée."
+        exit 0
+    fi
+    if ! try_acquire_maintenance_lock; then
+        echo "[$(date +'%H:%M:%S')] Maintenance already running, skipping."
+        release_world_lock
+        exit 0
+    fi
+fi
+
+cd "${PZ_HOME}"
+
+readonly MAINT_LOG="${LOG_MAINTENANCE_DIR}/maintenance_$(date +'%Y-%m-%d_%Hh%Mm%S').log"
+ensure_directory "${LOG_MAINTENANCE_DIR}"
+# Journal créé d'emblée en 600 (même idiome que generate_admin_password) : un
+# `tee` appliquerait l'umask (644) alors que le log mentionne le compte Steam.
+install -m 600 /dev/null "${MAINT_LOG}"
+exec > >(tee -a "${MAINT_LOG}") 2>&1
 
 main() {
     log "=== MAINTENANCE DEMARREE ==="
@@ -486,13 +543,16 @@ main() {
 
     # Le filet reste armé jusqu'à l'acceptation du reboot ou la validation du
     # démarrage du service : un refus final doit encore déclencher la reprise.
-    if [[ "$NO_REBOOT" != true && "${REBOOT_ON_MAINTENANCE:-true}" == true ]]; then
+    if maint_reboot_requested; then
         log "Maintenance terminée, redémarrage machine..."
         [[ "$SILENT_MODE" == true ]] || notify "Maintenance terminée - Redémarrage machine" || true
+        MAINT_REBOOT_ATTEMPTED=true
         sudo /sbin/reboot
+        MAINT_REBOOT_ACCEPTED=true
+        maint_claim_reboot || true
         SERVER_STOPPED_BY_MAINTENANCE=false
-        maint_set_state "DONE"
-        maint_disarm_recovery
+        maint_set_state "DONE" || true
+        maint_disarm_recovery || true
     else
         log "Maintenance terminée, redémarrage du service..."
         local -a opts=()

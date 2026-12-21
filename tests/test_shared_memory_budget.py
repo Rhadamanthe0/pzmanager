@@ -195,6 +195,18 @@ class BudgetMigration(unittest.TestCase):
         row = next(row for row in manifest["rows"] if row["path"] == str(custom))
         self.assertEqual(Path(row["archive"]).read_bytes(), custom.read_bytes())
 
+    def test_only_maintenance_dropin_adds_reboot_guard(self):
+        with patch.object(migration.subprocess, "run", side_effect=self.response):
+            migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
+        for unit in migration.UNITS:
+            text = (self.units / (unit + ".d") / "90-pz-shared-budget.conf").read_text()
+            if unit == "pz-maintenance.service":
+                # Reset first: the base unit may already carry the template line.
+                self.assertIn("ExecStopPost=\nExecStopPost=%h/pzmanager/data/scripts/lib/"
+                              "maintenance_reboot_guard.sh\nTimeoutStopSec=35min\n", text)
+            else:
+                self.assertNotIn("ExecStopPost", text, unit)
+
     def test_live_service_or_bus_failure_refuses_before_writing(self):
         for error in [None, subprocess.CalledProcessError(1, "systemctl")]:
             with patch.object(migration.subprocess, "run", side_effect=error,
