@@ -13,6 +13,16 @@ import unittest
 from startup_bus_fixture import write_busctl
 
 ROOT=Path(os.environ['PZ_TEST_ROOT'])
+# Tient un verrou flock réel (argv 1) pendant argv 2 secondes, puis journalise
+# sa libération dans le fichier d'événements (argv 3) avant de le relâcher.
+HOLD_LOCK = '''
+import fcntl,json,os,sys,time
+fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600);fcntl.flock(fd,fcntl.LOCK_EX)
+print('held',flush=True);time.sleep(float(sys.argv[2]))
+with open(sys.argv[3],'a') as out:out.write(json.dumps(dict(kind='released',lock=os.path.basename(sys.argv[1])))+'\\n')
+fcntl.flock(fd,fcntl.LOCK_UN)
+'''
+
 
 class MaintenanceRecovery(unittest.TestCase):
     def setUp(self):
@@ -51,7 +61,7 @@ sys.exit(rc)
 ''')
         for relative in ('internal/linkJvm.sh','internal/configureJvm.sh','backup/fullBackup.sh'):
             self.executable(self.repo/'data/scripts'/relative,'#!/bin/bash\nexit 0\n')
-        self.executable(self.bin/'steamcmd','#!/bin/bash\nexit 0\n')
+        self.executable(self.bin/'steamcmd','#!/bin/bash\nexit "${MAINT_TEST_STEAM_RC:-0}"\n')
         self.executable(self.bin/'pgrep','#!/bin/bash\nexit "${MAINT_TEST_JVM_RC:-0}"\n')
         self.executable(self.bin/'systemctl', '''#!/usr/bin/env python3
 import json,os,sys
@@ -93,8 +103,8 @@ for key in keys:print(key+'='+str(state[key]))
         self.env['MAINT_TEST_SERVER_STATE']=str(service)
     def tearDown(self):self.tmp.cleanup()
     def executable(self,path,text):path.write_text(text);path.chmod(0o700)
-    def invoke(self,*args):
-        return subprocess.run(['bash',str(self.repo/'data/scripts/admin/performFullMaintenance.sh'),'now',*args],env=self.env,capture_output=True,text=True,timeout=20)
+    def invoke(self,*args,timeout=20):
+        return subprocess.run(['bash',str(self.repo/'data/scripts/admin/performFullMaintenance.sh'),'now',*args],env=self.env,capture_output=True,text=True,timeout=timeout)
     def recorded(self):return [json.loads(line) for line in self.events.read_text().splitlines()]
     def assert_failure_recovered(self,p,code,expected_starts):
         self.assertEqual(p.returncode,code,p.stdout+p.stderr)
@@ -226,7 +236,7 @@ sys.exit(23)
     def test_interrupted_start_failure_stops_maintenance_honestly(self):
         self.state.write_text('SELF\n');Path(str(self.state)+'.recovery_armed').touch()
         self.env['MAINT_TEST_FIRST_START_RC']='7'
-        p=self.invoke()
+        p=self.invoke('--no-reboot')
         self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(self.state.read_text().strip(),'FAILED')
         calls=[e for e in self.recorded() if e['kind']=='pz']
@@ -237,7 +247,7 @@ sys.exit(23)
     def test_interrupted_ready_failure_stops_maintenance_honestly(self):
         self.state.write_text('SELF\n');Path(str(self.state)+'.recovery_armed').touch()
         self.env['MAINT_TEST_READY_RC']='1'
-        p=self.invoke()
+        p=self.invoke('--no-reboot')
         self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(self.state.read_text().strip(),'FAILED')
         self.assertIn('non vérifiée',self.messages())
@@ -250,7 +260,8 @@ sys.exit(23)
         p=self.invoke()
         self.assertEqual(p.returncode,1,p.stdout+p.stderr)
         self.assertNotIn('État maintenance: SYSTEM',p.stdout)
-        self.assertFalse([e for e in self.recorded() if e['kind']=='sudo'])
+        # Le redémarrage forcé est tenté ; refusé, il ne débloque aucune reprise.
+        self.assertEqual(self.reboots(),[('FAILED',True)],p.stdout+p.stderr)
         self.assertFalse([e for e in self.recorded() if e['kind']=='pz' and e['args'][0]=='start'],p.stdout+p.stderr)
         self.assertIn('unfinished',p.stdout+p.stderr)
         self.assertTrue(Path(str(self.state)+'.recovery_armed').exists())
@@ -366,6 +377,105 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         starts=[e for e in self.recorded() if e['kind']=='pz' and e['args'][0]=='start']
         self.assertEqual(len(starts),1)
         self.assertTrue(starts[0]['armed']);self.assertEqual(starts[0]['state'],'SELF')
+
+    # --- Redémarrage machine forcé (référentiel §2 Maintenance, décision 364) ---
+    def reboots(self):
+        return [(e['state'],e['armed']) for e in self.recorded() if e['kind']=='sudo' and e['args']==['/sbin/reboot']]
+    def assert_forced_reboot(self,p):
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(self.reboots(),[('FAILED',True)],p.stdout+p.stderr)
+        self.assertEqual(self.state.read_text().strip(),'FAILED')
+        self.assertFalse(Path(str(self.state)+'.recovery_armed').exists())
+        self.assertFalse([e for e in self.recorded() if e['kind']=='pz' and e['args'][0]=='start'],p.stdout+p.stderr)
+        self.assertIn('redémarrage machine quand même',self.messages())
+    def hold_lock(self,name,seconds):
+        # Verrou flock réel du dossier runtime ; écrit l'événement de libération.
+        directory=self.runtime/'pzmanager';directory.mkdir(mode=0o700,exist_ok=True)
+        holder=subprocess.Popen(['python3','-c',HOLD_LOCK,str(directory/name),str(seconds),str(self.events)],stdout=subprocess.PIPE,text=True)
+        self.addCleanup(holder.wait);self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(),'held')
+    def test_failed_service_without_process_still_reboots(self):
+        # Cas du 16/12 : unité « failed » sans processus, arrêt non prouvé.
+        state=self.real_stop_backup_chain()
+        state.write_text(json.dumps(dict(json.loads(state.read_text()),ActiveState='failed',SubState='failed',MainPID='0',ControlPID='0')))
+        p=self.invoke()
+        self.assertIn('État serveur non prouvé',p.stdout+p.stderr)
+        self.assert_forced_reboot(p)
+        self.assertNotIn('État maintenance: SYSTEM',p.stdout)
+    def test_unproven_stop_still_reboots(self):
+        self.env['MAINT_TEST_FAKE_STOP_NO_STATE_CHANGE']='1'
+        p=self.invoke()
+        self.assert_forced_reboot(p)
+        self.assertNotIn('État maintenance: SYSTEM',p.stdout)
+    def test_steamcmd_failure_still_reboots(self):
+        self.env['MAINT_TEST_STEAM_RC']='5'
+        p=self.invoke()
+        self.assert_forced_reboot(p)
+        self.assertIn('État maintenance: STEAM',p.stdout)
+        self.assertNotIn('État maintenance: MODS',p.stdout)
+    def test_missing_java_still_reboots(self):
+        self.java.rmdir()
+        p=self.invoke()
+        self.assertIn('Java absent',p.stdout+p.stderr)
+        self.assert_forced_reboot(p)
+    def test_refused_interrupted_recovery_still_reboots(self):
+        self.state.write_text('SELF\n');Path(str(self.state)+'.recovery_armed').touch()
+        self.env['MAINT_TEST_FIRST_START_RC']='7'
+        p=self.invoke()
+        self.assertNotEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertEqual(self.reboots(),[('FAILED',True)],p.stdout+p.stderr)
+        self.assertEqual([e['args'][0] for e in self.recorded() if e['kind']=='pz'],['start'])
+    def test_refused_forced_reboot_falls_back_to_service_recovery(self):
+        self.env.update(MAINT_TEST_STEAM_RC='5',MAINT_TEST_REBOOT_RC='7')
+        p=self.invoke()
+        self.assertEqual(self.reboots(),[('FAILED',True)],p.stdout+p.stderr)
+        self.assert_failure_recovered(p,5,1)
+    def test_world_lock_postpones_then_reboots(self):
+        self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='60'
+        self.hold_lock('world.lock',2)
+        p=self.invoke(timeout=90)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('maintenance reportée (60 s au plus)',p.stdout)
+        self.assertEqual([e['kind'] for e in self.recorded()][0],'released')
+        self.assertEqual(self.reboots(),[('SELF',True)],p.stdout+p.stderr)
+        self.assertEqual(self.state.read_text().strip(),'DONE')
+    def test_maintenance_lock_postpones_then_reboots(self):
+        self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='60'
+        self.hold_lock('maintenance.lock',2)
+        p=self.invoke(timeout=90)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('maintenance reportée',p.stdout)
+        self.assertEqual([e['kind'] for e in self.recorded()][0],'released')
+        self.assertEqual(self.reboots(),[('SELF',True)],p.stdout+p.stderr)
+    def test_lock_held_past_grace_reboots_without_maintenance(self):
+        self.env['PZ_MAINT_REBOOT_GRACE_SECONDS']='3'
+        self.hold_lock('world.lock',60)
+        p=self.invoke(timeout=60)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('maintenance non faite, redémarrage machine',p.stdout)
+        self.assertEqual(self.reboots(),[(None,False)],p.stdout+p.stderr)
+        self.assertFalse([e for e in self.recorded() if e['kind'] in {'pz','service','released'}])
+        self.assertIn('délai de grâce',self.messages())
+    def test_refused_reboot_after_grace_fails_loudly(self):
+        self.env.update(PZ_MAINT_REBOOT_GRACE_SECONDS='1',MAINT_TEST_REBOOT_RC='7')
+        self.hold_lock('world.lock',60)
+        p=self.invoke(timeout=60)
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr)
+        self.assertEqual(self.reboots(),[(None,False)])
+        self.assertFalse([e for e in self.recorded() if e['kind']=='pz'])
+        self.assertIn('intervention manuelle requise',self.messages())
+    def test_service_only_mode_still_skips_on_world_lock(self):
+        # Question encore ouverte au directeur : comportement historique conservé.
+        self.hold_lock('world.lock',60)
+        p=self.invoke('--no-reboot')
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('maintenance ignorée',p.stdout)
+        self.assertFalse([e for e in self.recorded() if e['kind'] in {'pz','sudo'}])
+    def test_usage_error_never_reboots(self):
+        p=subprocess.run(['bash',str(self.repo/'data/scripts/admin/performFullMaintenance.sh'),'--reason'],env=self.env,capture_output=True,text=True,timeout=20)
+        self.assertEqual(p.returncode,1,p.stdout+p.stderr)
+        self.assertIn('--reason attend un texte',p.stderr)
+        self.assertFalse(self.recorded())
 
 if __name__=='__main__':
     os.umask(0o077);unittest.main()
