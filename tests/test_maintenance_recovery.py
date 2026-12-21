@@ -504,16 +504,24 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
     def restore_real_budget(self):
         """Restaure le shared_memory_budget.py tel que copié, sans le double.
         Sous run-isolated, ce fichier est la variante du banc dont le chemin
-        /proc/self/cgroup pointe vers un fichier privé : le réécrire hors de
-        pz.slice obtient un refus du vrai contrôle, sans le remplacer."""
+        /proc/self/cgroup pointe vers un fichier cgroup PRIVÉ mais PARTAGÉ
+        entre toutes les suites du même appel run-isolated : le réécrire
+        polluerait les suites suivantes (leur contrôle inside échouerait).
+        On pointe donc la copie du banc vers un fichier privé à ce test,
+        hors de pz.slice, ce qui obtient un refus du contrôle réel."""
         import re
+        source=ROOT/'data/scripts/lib/shared_memory_budget.py'
         target=self.repo/'data/scripts/lib/shared_memory_budget.py'
-        shutil.copy2(ROOT/'data/scripts/lib/shared_memory_budget.py',target)
-        match=re.search(r'proc_cgroup=Path\((.*?)\)',target.read_text())
+        text=source.read_text()
+        match=re.search(r'proc_cgroup=Path\((.*?)\)',text)
         if match:
             raw=match.group(1).strip().strip('\'"')
             if raw!='/proc/self/cgroup' and os.path.isfile(raw):
-                Path(raw).write_text('0::/user.slice/user-1005.slice/session-3.scope\n')
+                private=self.base/'proc-cgroup-real-budget'
+                private.write_text('0::/user.slice/user-1005.slice/session-3.scope\n')
+                target.write_text(text.replace(repr(raw),repr(str(private))))
+                return
+        shutil.copy2(source,target)
     def unit_run(self,check_rc,**stop):
         """Séquence de pz-maintenance.service : ExecStartPre (garde budget,
         frontière simulée par le double), ExecStart si le garde passe, puis
