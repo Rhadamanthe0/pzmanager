@@ -66,14 +66,15 @@ maint_detect_interrupted() {
     esac
 }
 
-# Réutiliser les observations et le prédicat d'arrêt du backup : un échec de
+# Réutiliser les observations du backup et la règle d'arrêt de pz.sh : un échec de
 # pz stop peut survenir après l'arrêt, pendant son snapshot. Le drapeau mémoire
 # seul ne distingue pas ce cas d'un arrêt refusé pendant le chargement.
 maint_recovery_allowed() {
     python3 - "${SCRIPT_DIR}/../lib" "$PZ_SERVICE_NAME" "$PZ_SOURCE_DIR" "$1" <<'PYRECOVERY'
 import sys
 sys.path.insert(0, sys.argv[1])
-from snapshot_consistency import probe, stopped
+from service_process import stopped_without_process
+from snapshot_consistency import probe
 from world_transaction import check_clean
 try:
     check_clean(sys.argv[3], legacy=True)
@@ -82,7 +83,7 @@ try:
               and state.get('ActiveState') == 'active'
               and str(state.get('MainPID', '')).isdigit()
               and int(state['MainPID']) > 0 and state.get('ControlPID') == '0')
-    if not stopped(state) and (sys.argv[4] == 'true' or not active):
+    if not stopped_without_process(state) and (sys.argv[4] == 'true' or not active):
         raise ValueError('état serveur non prouvé arrêté ou actif sans transition')
 except (OSError, ValueError) as error:
     print('Reprise maintenance refusée : ' + str(error), file=sys.stderr)

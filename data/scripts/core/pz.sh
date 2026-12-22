@@ -220,10 +220,12 @@ shutdown_server_state() {
     python3 - "${SCRIPT_DIR}/../lib" "$PZ_SERVICE_NAME" <<'PYSTOPSTATE'
 import sys
 sys.path.insert(0, sys.argv[1])
-from snapshot_consistency import probe, stopped
+from service_process import stopped_without_process
+from snapshot_consistency import probe
 state = probe(sys.argv[2])
-if stopped(state):
-    print('inactive')
+if stopped_without_process(state):
+    # « failed » sans aucun processus du jeu : arrêté, sans fermeture propre.
+    print(state['ActiveState'])
 elif (state.get('ok') and state.get('LoadState') == 'loaded'
       and str(state.get('MainPID', '')).isdigit()
       and str(state.get('ControlPID', '')).isdigit()
@@ -325,11 +327,19 @@ shutdown_server() {
             systemctl --user stop "${PZ_SERVICE_NAME}"
             sleep 5
             ;;
-        inactive) ;;
+        inactive|failed) ;;
         *) log "Arrêt annulé : état serveur en transition."; return 1 ;;
     esac
     state="$(shutdown_server_state)" || return 1
-    [[ "$state" == inactive ]] || { log "Arrêt non prouvé après la commande stop."; return 1; }
+    case "$state" in
+        inactive) ;;
+        failed)
+            log "AVERTISSEMENT : service arrêté en échec, aucun processus du jeu ne reste."
+            log "  La dernière sauvegarde du jeu n'est pas garantie ; le monde est copié en l'état."
+            send_discord "⚠️ Serveur arrêté en échec (jeu tué ou planté) : les dernières minutes de jeu peuvent être perdues."
+            ;;
+        *) log "Arrêt non prouvé après la commande stop."; return 1 ;;
+    esac
 
     echo "Sauvegarde..."
     if ! "${SCRIPT_DIR}/../backup/dataBackup.sh"; then
