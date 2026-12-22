@@ -587,6 +587,14 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.assertEqual(self.owner_file().read_text().strip(),self.INVOCATION)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertEqual(len(self.reboots()),1,start.stdout+p.stdout)
+    def test_offsite_failure_is_notified_without_stopping_maintenance(self):
+        for silent in ((),('--silent',)):
+            with self.subTest(silent=silent):
+                self.executable(self.repo/'data/scripts/backup/fullBackup.sh','#!/bin/bash\nexit 1\n')
+                if self.notes.exists():self.notes.write_text('')
+                p=self.invoke('--no-reboot',*silent)
+                self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+                self.assertEqual(self.messages().count('Copie hors-site en échec'),1,self.messages())
     def test_failed_maintenance_reboots_once(self):
         self.env['MAINT_TEST_STEAM_RC']='5'
         start,p=self.unit_run(0)

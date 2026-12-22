@@ -300,6 +300,9 @@ with pathlib.Path(os.environ['FIXTURE_EVENTS']).open('a') as stream:
  stream.write(json.dumps({'action':'remove','paths':sys.argv[1:]})+'\\n')
 os.execv('/bin/rm',['/bin/rm',*sys.argv[1:]])
 ''')
+        # Rotation requires a snapshot holding a world and its database.
+        for relative in ('Saves/Multiplayer/servertest/map_0_0.bin','db/servertest.db'):
+            path=self.backups/'previous'/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'x')
         for encrypted in (False,True):
             for failure in ('1','2',''):
                 with self.subTest(encrypted=encrypted,failure=failure):

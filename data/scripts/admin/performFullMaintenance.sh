@@ -289,7 +289,10 @@ download_workshop_mods() {
 sync_external() {
     log "Synchronisation externe..."
     if [[ -x "${SCRIPT_DIR}/../backup/fullBackup.sh" ]]; then
-        "${SCRIPT_DIR}/../backup/fullBackup.sh" || log "WARNING: Synchronisation externe échouée (non bloquant)"
+        if ! "${SCRIPT_DIR}/../backup/fullBackup.sh"; then
+            log "WARNING: Synchronisation externe échouée (non bloquant)"
+            notify "Copie hors-site en échec pendant la maintenance : aucune nouvelle archive du jour, la maintenance continue — intervention manuelle requise." || true
+        fi
     fi
 }
 

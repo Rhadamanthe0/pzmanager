@@ -18,7 +18,8 @@
 # (les backups eux-mêmes), logs, venv Discord. Le ZIP est le format de transport
 # car Syncthing ignore les hardlinks (un arbre hardlinké exploserait sur le PC).
 #
-# Rétention : OFFSITE_BACKUP_COUNT derniers ZIP (.env, défaut 7).
+# Rétention : OFFSITE_BACKUP_COUNT derniers ZIP (.env, défaut 7). Un ZIP sans
+# monde ou sans base (serveur neuf) n'efface aucun ancien ZIP.
 #
 # Par défaut, sans destinataire AGE : ZIP clair 0600 dans le dossier synchronisé,
 # transféré hors-site sans chiffrement. AGE_RECIPIENT (singulier) ou
@@ -36,6 +37,7 @@ umask 077
 readonly SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 source "${SCRIPT_DIR}/../lib/common.sh"
+source "${SCRIPT_DIR}/../lib/backup_content.sh"
 source_env
 
 command -v zip &>/dev/null || die "zip non installé."
@@ -147,6 +149,8 @@ stage_game_data() {
     if [[ ! -d "${game_dir}/Saves" && ! -d "${game_dir}/db" && ! -d "${game_dir}/Server" ]]; then
         die "Snapshot 'latest' invalide (${game_dir}) : aucun répertoire Saves/db/Server — pas de ZIP vide."
     fi
+    require_known_world "$game_dir" \
+        || die "Snapshot 'latest' sans le monde ou la base du serveur : aucun ZIP publié, anciens ZIP gardés."
     if [[ -f "$game_dir/.pzm-snapshot.json" && ! -L "$game_dir/.pzm-snapshot.json" ]]; then
         log "La provenance de cohérence du snapshot est conservée dans le ZIP."
     else
@@ -293,7 +297,11 @@ else
 fi
 readonly TMP_ARCHIVE
 build_archive
-cleanup_old_backups
+if backup_has_world "$PINNED_GAME_DIR" && backup_has_db "$PINNED_GAME_DIR"; then
+    cleanup_old_backups
+else
+    log "ZIP sans monde ou sans base : anciens ZIP gardés, aucune rotation."
+fi
 
 # C16 : le message final cite l'artefact réellement publié (.age ou ZIP clair).
 if (( ${#C16_AGE_ARGS[@]} > 0 )); then

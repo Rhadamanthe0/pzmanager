@@ -27,6 +27,7 @@ for age in 1 11 13 15 19 25 55 61 71 73 80 95 120 312 335 337; do
     mkdir -p "$BACKUP_DIR/$(snapshot_name "$age")/Saves"
 done
 # Load the owning function only, without launching a backup.
+source "$ROOT/data/scripts/lib/backup_content.sh"
 eval "$(sed -n '/^prune_gfs()/,/^}/p' "$ROOT/data/scripts/backup/dataBackup.sh")"
 prune_gfs
 for age in 1 11 13 19 25 55 61 71 73 120 312 335; do
@@ -56,3 +57,20 @@ prune_gfs > "$CASE_DIR/dry-run.log"
 grep -q "DRY-RUN prune: $(snapshot_name 338)" "$CASE_DIR/dry-run.log"
 grep -q "DRY-RUN prune: $(snapshot_name 339)" "$CASE_DIR/dry-run.log"
 echo 'BACKUP PRUNE BUDGET: OK (complete current deletion, defer remaining, dry-run unchanged)'
+
+# Le dernier monde et la dernière base survivent à l'expiration, plan compris.
+for age in 338 339 340 341; do
+    mkdir -p "$BACKUP_DIR/$(snapshot_name "$age")/Saves/Multiplayer/monde" "$BACKUP_DIR/$(snapshot_name "$age")/db"
+done
+echo x > "$BACKUP_DIR/$(snapshot_name 339)/Saves/Multiplayer/monde/map.bin"
+echo x > "$BACKUP_DIR/$(snapshot_name 340)/db/monde.db"
+echo x > "$BACKUP_DIR/$(snapshot_name 341)/Saves/Multiplayer/monde/map.bin"
+echo x > "$BACKUP_DIR/$(snapshot_name 341)/db/monde.db"
+prune_gfs > "$CASE_DIR/dry-run.log"
+for age in 338 341; do grep -q "DRY-RUN prune: $(snapshot_name "$age")" "$CASE_DIR/dry-run.log"; done
+for age in 339 340; do ! grep -q "$(snapshot_name "$age")" "$CASE_DIR/dry-run.log" || exit 1; done
+BACKUP_PRUNE_DRY_RUN=0 BACKUP_PRUNE_MAX_SECONDS=0
+prune_gfs
+for age in 339 340; do [[ -d "$BACKUP_DIR/$(snapshot_name "$age")" ]] || { echo "FAIL: removed last world/db ${age}h"; exit 1; }; done
+for age in 338 341; do [[ ! -e "$BACKUP_DIR/$(snapshot_name "$age")" ]] || { echo "FAIL: retained age ${age}h"; exit 1; }; done
+echo 'BACKUP LAST WORLD: OK (newest world and newest database kept past expiry)'
