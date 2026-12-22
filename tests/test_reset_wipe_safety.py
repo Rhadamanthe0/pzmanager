@@ -325,6 +325,24 @@ else exec /usr/bin/date "$@"; fi
         self.assertEqual(p.returncode,0,p.stdout)
         self.assertEqual(self.records()[0]['tree']['before'],None)
         self.assertEqual(self.records()[0]['state'],'complete')
+    def test_absent_world_with_known_snapshot_refuses_reset(self):
+        shutil.rmtree(self.live)
+        snapshot=self.backups/'backup_2026-01-01_00h00m00s'
+        for relative,content in self.before.items():
+            target=snapshot/relative;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(content)
+        alerts=self.base/'alerts.log';alerts.touch()
+        self.executable(self.bin/'curl','#!/bin/bash\ncat >> "$ALERT_WITNESS"\nprintf 204\n')
+        with (self.repo/'.env').open('a') as config:
+            config.write('\nDISCORD_WEBHOOK='+shlex.quote('https://temoin.invalid/alerte')+'\n')
+        self.env['ALERT_WITNESS']=str(alerts)
+        p=self.run_admin('resetServer.sh')
+        self.assertNotEqual(p.returncode,0,p.stdout)
+        self.assertIn('BACKUP_WORLD_MISSING',p.stdout)
+        self.assertFalse(self.live.exists(),p.stdout)
+        self.assertEqual(self.records(),[],p.stdout)
+        self.assertFalse(list(self.home.glob('Zomboid.new.*')),p.stdout)
+        self.assertEqual(self.image(snapshot),self.before)
+        self.assertIn('Reset refusé',alerts.read_text(),p.stdout)
     def test_timeout_keeps_live(self):
         self.env['FIXTURE_GENERATOR']='hang'
         p=self.run_admin('resetServer.sh')

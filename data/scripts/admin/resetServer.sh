@@ -22,6 +22,7 @@ set -euo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 source "${SCRIPT_DIR}/../lib/common.sh"
+source "${SCRIPT_DIR}/../lib/backup_content.sh"
 source_env
 
 OPT_KEEP_WHITELIST=false
@@ -161,6 +162,14 @@ backup_current() {
             || die "Snapshot de sécurité échoué — reset annulé, live intact."
         echo "✓ Sauvegarde durable publiée ; ancien monde conservé pendant la génération"
     else
+        # Racine absente : un monde ou une base connu d'un snapshot local est
+        # perdu, pas inexistant. Même refus que la sauvegarde, sinon le reset
+        # créerait un monde neuf et l'ancien suivrait la rétention normale.
+        # Sans snapshot connu (serveur neuf), le reset reste accepté.
+        if ! require_known_world "${PZ_SOURCE_DIR}"; then
+            notify "Reset refusé : le monde ou sa base a disparu de la source. Les anciennes sauvegardes sont gardées — intervention manuelle requise."
+            die "Reset refusé : monde ou base absent de la source alors qu'un snapshot local le contient — restaurez-le ou recréez le monde, puis relancez."
+        fi
         echo "  (aucune donnée Zomboid à sauvegarder)"
     fi
 }
