@@ -82,23 +82,29 @@ public final class IndexTerrainColumns {
     }
 
     private static void initialize(Path dictionary, JSONObject request) throws Exception {
-        zombie.core.random.RandStandard.INSTANCE.init();
-        zombie.core.random.RandLua.INSTANCE.init();
         GameServer.server = true;
         LuaManager.platform = J2SEPlatform.getInstance();
         LuaManager.env = LuaManager.platform.newTable();
         ZomboidFileSystem.instance.setCacheDir(Path.of("cache").toAbsolutePath().toString());
         ZomboidFileSystem.instance.init();
-        LuaManager.init();
-        // Use the installed script definitions with the saved registry IDs.
-        // An unresolved world item returns early in PZ's loader and can leave
-        // its entity/fluid bytes unread, desynchronizing the remaining terrain.
         List<String> folders = new ArrayList<>();
         Method discover = ZomboidFileSystem.class.getDeclaredMethod("getAllModFoldersAux", String.class, List.class);
         discover.setAccessible(true);
         for (Object root : request.optJSONArray("mod_roots", new JSONArray())) discover.invoke(ZomboidFileSystem.instance, (String) root, folders);
         Field modFolders = ZomboidFileSystem.class.getDeclaredField("modFolders");
-        modFolders.setAccessible(true); modFolders.set(ZomboidFileSystem.instance, folders);
+        modFolders.setAccessible(true);
+        // PZ opens files only below its base (this private directory), its cache
+        // and its mod folders, listed once at the first check. media/ is a link:
+        // list its real directory too, then keep only the real mod folders.
+        List<String> readable = new ArrayList<>(folders);
+        readable.add(Path.of("media").toRealPath().toString());
+        modFolders.set(ZomboidFileSystem.instance, readable);
+        ZomboidFileSystem.instance.validatePrefix("media");
+        modFolders.set(ZomboidFileSystem.instance, folders);
+        LuaManager.init();
+        // Use the installed script definitions with the saved registry IDs.
+        // An unresolved world item returns early in PZ's loader and can leave
+        // its entity/fluid bytes unread, desynchronizing the remaining terrain.
         List<String> mods = new ArrayList<>();
         for (Object mod : request.optJSONArray("mods", new JSONArray())) mods.add((String) mod);
         for (String mod : mods)
@@ -175,7 +181,7 @@ public final class IndexTerrainColumns {
         require(full.position() == bytes.length, "Unparsed terrain bytes");
         JSONArray items=trace?NativeItemTrace.finish():new JSONArray();
 
-        // Version 249/251 prefix, followed by 64 X-major/Y-minor columns. Each
+        // Version 249/251/253 prefix, followed by 64 X-major/Y-minor columns. Each
         // column has a 64-bit floor-presence mask and native square records.
         b.get(); // blendingDoneFull
         int blending = Byte.toUnsignedInt(b.get());

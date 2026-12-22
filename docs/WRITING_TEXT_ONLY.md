@@ -42,7 +42,10 @@ dépendance absente produit un diagnostic explicite et bloque le démarrage avan
 toute mutation du monde ; l'échec du nettoyage n'est jamais ignoré. La politique
 native peut déjà avoir été appliquée aux fichiers de configuration.
 Un format ambigu, une sauvegarde incohérente ou une erreur bloque le démarrage.
-Le nettoyeur prend en charge les formats 249 et 251, vérifiés avec PZ 42.22.2.
+Le nettoyeur prend en charge les formats 249, 251 et 253, vérifiés avec PZ 42.23.0.
+Le lecteur natif exige PZ 42.23 ou une version ultérieure compatible.
+Un corps transporté comme objet contient ses propres objets et sa propre version.
+Le nettoyeur lit aussi ce corps avec le jeu et retire les dessins de ses livres.
 Pour chaque fragment de terrain, fichier `reanimated.bin` ou personnage SQLite,
 le lecteur utilise la version enregistrée dans le fichier ou la ligne du personnage.
 Si un dessin nécessite une modification, un format inconnu, un type inconnu ou une
