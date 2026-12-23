@@ -136,16 +136,19 @@ class StaticTableParser:
             raise ConfigurationError("Malformed static SandboxVars table")
         self.pos += 1
         return token
-    def value(self):
+    def value(self, strict=True):
         token = self.peek()
         if token is None: raise ConfigurationError("Missing Lua option value")
-        if token.kind == "{": return self.table()
+        if token.kind == "{": return self.table(strict)
         if token.kind in ("+", "-"):
             start = self.take().start; n = self.take("number"); return Value("number", start, n.end)
         if token.kind in ("string", "number") or token.kind == "identifier" and token.value in ("true", "false", "nil"):
             self.take(); return Value(token.value if token.kind == "identifier" else token.kind, token.start, token.end)
         raise ConfigurationError("Dynamic Lua option values are not supported")
-    def table(self):
+    # PZ writes one line per declared option, so a mod declaring a name twice makes
+    # the game itself write duplicate keys; on load Lua keeps the last value. Only
+    # sandbox() accepts them, inside tables this script never edits.
+    def table(self, strict=True, sandbox_root=False):
         opening = self.take("{"); entries = {}; ordinal = 1; trailing = False
         while self.peek() is not None and self.peek().kind != "}":
             token = self.peek()
@@ -161,8 +164,8 @@ class StaticTableParser:
                 self.take("]"); self.take("=")
             else:
                 key = ordinal; ordinal += 1
-            if key in entries: raise ConfigurationError(f"Duplicate Lua table key: {key}")
-            entries[key] = self.value()
+            if strict and key in entries: raise ConfigurationError(f"Duplicate Lua table key: {key}")
+            entries[key] = self.value(strict and (not sandbox_root or key == "ProjectWriting"))
             next_token = self.peek()
             if next_token is not None and next_token.kind in (",", ";"):
                 self.take(); trailing = True
@@ -173,7 +176,7 @@ class StaticTableParser:
     def sandbox(self):
         first = self.take("identifier")
         if first.value != "SandboxVars": raise ConfigurationError("Expected static SandboxVars assignment")
-        self.take("="); root = self.table()
+        self.take("="); root = self.table(sandbox_root=True)
         if self.peek() is not None and self.peek().kind == ";": self.take()
         if self.peek() is not None: raise ConfigurationError("Unexpected Lua statements after SandboxVars")
         return root

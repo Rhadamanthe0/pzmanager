@@ -131,6 +131,25 @@ class InstallerTests(unittest.TestCase):
         values=('SandboxVars={ProjectWriting={},ProjectWriting={}}','SandboxVars={ProjectWriting={Freehand=true,Freehand=false}}','SandboxVars={ProjectWriting={Freehand=true,["Freehand"]=false}}','SandboxVars={ProjectWriting={Freehand=true,["Free\\104and"]=false}}','SandboxVars={ProjectWriting={Other=1,Other=2}}','SandboxVars={ProjectWriting={Freehand=true,[ [[\nFreehand]] ]=false}}')
         for value in values:
             with self.subTest(value=value): self.sandbox.write_text(value); self.assert_refused_unchanged()
+    def test_mod_duplicate_keys_accepted_as_the_game_does(self):
+        # Extrait d'un vrai fichier 42.23 : le jeu écrit une ligne par option déclarée,
+        # donc une clé répétée quand un mod (LanternFix) déclare deux fois le même nom.
+        fixture=Path(__file__).with_name('writing_text_only')/'duplicate_mod_keys_SandboxVars.lua'
+        original=fixture.read_bytes(); self.assertEqual(original.count(b' Empty = '),3)
+        self.sandbox.write_bytes(original)
+        self.assertEqual(self.run_install(),'enabled'); self.assertEqual(self.sandbox.read_bytes(),original)
+        reopened=original.replace(b'Freehand = false',b'Freehand = true').replace(b'VanillaMap = true',b'VanillaMap = false')
+        self.assertNotEqual(reopened,original); self.sandbox.write_bytes(reopened)
+        self.run_install(); self.assertEqual(self.sandbox.read_bytes(),original)
+    def test_nested_duplicate_keeps_the_last_value_like_the_game(self):
+        parsed=installer.StaticTableParser(installer.lex('SandboxVars={Mod={Empty=true,["Empty"]=false}}')).sandbox()
+        self.assertEqual(parsed.entries['Mod'].entries['Empty'].kind,'false')
+    def test_ambiguous_duplicates_stay_refused(self):
+        for value in ('SandboxVars={Zombies=1,Zombies=2}','SandboxVars={Mod={},Mod={}}','SandboxVars={Mod={Empty=1,Empty=2},ProjectWriting={},["ProjectWriting"]={}}','SandboxVars={ProjectWriting={Other={A=1,A=2}}}'):
+            with self.subTest(value=value): self.sandbox.write_text(value); self.assert_refused_unchanged()
+        # Le dictionnaire du monde (checkWorldMods.py) partage cet analyseur et reste strict.
+        with self.assertRaisesRegex(installer.ConfigurationError,'Duplicate'):
+            installer.StaticTableParser(installer.lex('{A={B=1,B=2}}')).table()
     def test_missing_guard_is_not_needed(self):
         self.source.unlink()
         self.assertEqual(self.run_install(), 'enabled')
