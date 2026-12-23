@@ -84,8 +84,7 @@ class FailedServiceRestart(unittest.TestCase):
         self.case.env['MAINT_TEST_STOP_STATE']='failed'
         result=self.case.invoke('--no-reboot')
         self.assert_restarted(result,['stop','start'])
-        self.assertEqual(self.case.state.read_text().strip(),'DONE')
-        self.assertFalse(Path(str(self.case.state)+'.recovery_armed').exists())
+        self.assertFalse(self.case.progress.exists())
 
     def test_maintenance_of_already_failed_service_restarts(self):
         self.set_failed()
@@ -106,8 +105,7 @@ class FailedServiceRestart(unittest.TestCase):
                     try:
                         self.set_state(ActiveState='active',SubState='running',MainPID='1234',ControlPID='0')
                         self.case.events.write_text('')
-                        self.case.state.unlink(missing_ok=True)
-                        Path(str(self.case.state)+'.recovery_armed').unlink(missing_ok=True)
+                        self.case.progress.unlink(missing_ok=True)
                         result=self.restart() if path=='restart' else self.case.invoke('--no-reboot')
                         self.assert_refused(result,['stop'])
                     finally:game.kill();game.wait()

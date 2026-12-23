@@ -3,6 +3,7 @@
 # Sourcé après common.sh par admin/performFullMaintenance.sh et par
 # lib/maintenance_reboot_guard.sh : un verrou occupé reporte le redémarrage
 # demandé, au plus MAINT_REBOOT_GRACE_SECONDS, sans jamais l'annuler.
+# Porte aussi le fichier « maintenance en cours ».
 # Délai de grâce du redémarrage machine : 30 minutes (décision du directeur).
 # PZ_MAINT_REBOOT_GRACE_SECONDS peut seulement le raccourcir (tests).
 MAINT_REBOOT_GRACE_SECONDS=1800
@@ -37,6 +38,27 @@ maint_wait_locks() {
     done
 }
 
+# Fichier « maintenance en cours » (référentiel §3) : sa présence seule dit
+# qu'une maintenance a pu laisser le jeu arrêté. Son contenu, le nom de
+# l'étape, sert seulement au message.
+maint_progress_file() { private_state_path maintenance.in_progress; }
+
+maint_progress_set() {
+    local file
+    file="$(maint_progress_file)" && printf '%s\n' "$1" > "$file" || return 1
+    log "Étape maintenance : $1" || true
+}
+
+# Ne renvoie jamais d'échec : un fichier resté en place provoque au pire une
+# relance du jeu au début de la maintenance suivante.
+maint_progress_clear() {
+    local file
+    if ! { file="$(maint_progress_file)" && rm -f -- "$file"; }; then
+        log "AVERTISSEMENT: fichier « maintenance en cours » non retiré." || true
+    fi
+    return 0
+}
+
 # Marqueur de prise en charge du redémarrage, lu par l'ExecStopPost
 # (lib/maintenance_reboot_guard.sh). Il vit dans le runtime : un redémarrage
 # l'efface.
@@ -44,13 +66,15 @@ maint_reboot_owner_file() {
     printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pzmanager/maintenance.reboot_owner"
 }
 
-# Inscrit l'INVOCATION_ID de l'unité dès qu'un `sudo /sbin/reboot` est
-# accepté : l'ExecStopPost ne redemande pas ce redémarrage. Écrit seulement
+# À appeler dès qu'un `sudo /sbin/reboot` est accepté. Retire le fichier
+# « maintenance en cours » : le démarrage de la machine relance le jeu.
+# Inscrit l'INVOCATION_ID : l'ExecStopPost ne redemande pas ce redémarrage. Écrit seulement
 # à l'acceptation : un SIGKILL plus tôt laisse l'ExecStopPost redémarrer.
 # Hors systemd, rien à inscrire. Un échec d'écriture laisse l'ExecStopPost
 # redémarrer : au pire, une seconde demande de redémarrage. Ne renvoie
 # jamais d'échec.
 maint_claim_reboot() {
+    maint_progress_clear
     [[ -n "${INVOCATION_ID:-}" ]] || return 0
     local owner
     owner="$(maint_reboot_owner_file)"
