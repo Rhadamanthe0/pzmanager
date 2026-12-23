@@ -8,21 +8,12 @@
 # indolore (seule cette ligne dépend de la profondeur).
 PZ_MANAGER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-# C1 (verrou global + état serveur) : protocole unique partagé par toutes les
-# opérations qui touchent au monde (world_lock.sh) et état prouvé fail-closed
-# (server_state.sh). Sourcing OPTIONNEL : si les libs sont absentes, les
-# gardes ci-dessous dégradent vers l'inspection directe de systemctl (toujours
-# fail-closed sur erreur). Les verrous MAINTENANCE/SERVERCTL historiques sont
-# CONSERVÉS : pour les opérations destructrices, le verrou monde les ENGLOBE
-# (ordre d'acquisition global : WORLD -> SERVERCTL -> verrou spécifique).
-_PZ_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Forme `if` explicite : lib absente = on saute (sourcing optionnel, les
-# gardes ci-dessous dégradent vers l'inspection directe de systemctl, toujours
-# fail-closed). En revanche une lib PRÉSENTE mais en erreur de lecture fait
-# sortir le script aussitôt (fail-closed : pas de garde silencieuse).
-if [[ -f "${_PZ_LIB_DIR}/world_lock.sh" ]]; then source "${_PZ_LIB_DIR}/world_lock.sh"; fi
-if [[ -f "${_PZ_LIB_DIR}/server_state.sh" ]]; then source "${_PZ_LIB_DIR}/server_state.sh"; fi
-unset _PZ_LIB_DIR
+# C1 : verrou global partagé par toutes les opérations qui touchent au monde
+# (world_lock.sh) et état du serveur prouvé, fail-closed (server_state.sh).
+# Les deux bibliothèques sont obligatoires. Ordre d'acquisition global :
+# WORLD -> SERVERCTL -> verrou spécifique.
+source "${PZ_MANAGER_ROOT}/data/scripts/lib/world_lock.sh"
+source "${PZ_MANAGER_ROOT}/data/scripts/lib/server_state.sh"
 
 # Charge .env avec création automatique depuis .env.example
 # Usage: source_env [--read-only|--stop] [racine] (défaut : PZ_MANAGER_ROOT)
@@ -78,13 +69,6 @@ apply_env_defaults() {
     local stopping="${1:-false}"
     # --- Utilisateur et chemins de base ---
     : "${PZ_USER:=$(id -un)}"
-    # C17 (split-users) : la JVM tourne sous PZ_GAME_USER, l'admin sous
-    # PZ_MANAGER_USER. Défaut = PZ_USER pour les deux : une install existante
-    # mono-user (ou un .env sans ces clés) fonctionne exactement comme avant.
-    : "${PZ_GAME_USER:=${PZ_USER}}"
-    : "${PZ_MANAGER_USER:=${PZ_USER}}"
-    : "${PZ_GAME_HOME:=/home/${PZ_GAME_USER}}"
-    : "${PZ_MANAGER_HOME:=/home/${PZ_MANAGER_USER}}"
     # PZ_MANAGER_DIR est un ALIAS de la racine déduite, pas une seconde source de
     # vérité : la moitié des scripts l'utilisaient (checkHeapAndRestart, fullBackup,
     # notifyServerReady...) et l'autre PZ_MANAGER_ROOT. Un .env recopié depuis une
@@ -171,7 +155,7 @@ apply_env_defaults() {
 
     # Optional restoration tool overrides from .env must reach Python readers.
     export PZ_RESTORE_JAVA PZ_RESTORE_JAVAC
-    export PZ_USER PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SCRIPTS_DIR \
+    export PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SCRIPTS_DIR \
            PZ_INSTALL_DIR PZ_CONTROL_PIPE PZ_SERVICE_NAME PZ_SOURCE_DIR \
            PZ_SERVER_NAME PZ_DB_PATH PZ_INI_PATH \
            STEAMCMD_PATH STEAM_APP_ID STEAM_BETA_BRANCH STEAM_LOGIN \
@@ -374,22 +358,14 @@ server_is_active() {
 # assert_server_stopped_proven dans lib/server_state.sh).
 # `activating`/`deactivating` valent « actif » (démarrage/arrêt en cours).
 server_is_active_strict() {
-    if declare -F server_state >/dev/null 2>&1; then
-        local st
-        st="$(server_state)"
-        case "$st" in
-            active|activating|deactivating) return 0 ;;
-            inactive) return 1 ;;
-            *) die "État serveur indéterminé ('${st}') : refus par sécurité (fail-closed).
+    local st
+    st="$(server_state)"
+    case "$st" in
+        active|activating|deactivating) return 0 ;;
+        inactive) return 1 ;;
+        *) die "État serveur indéterminé ('${st}') : refus par sécurité (fail-closed).
 Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie." ;;
-        esac
-    else
-        local rc=0
-        systemctl --user is-active --quiet "${PZ_SERVICE_NAME}" 2>/dev/null || rc=$?
-        if (( rc == 0 )); then return 0; fi
-        if (( rc == 3 || rc == 4 )); then return 1; fi
-        die "État serveur indéterminé (systemctl is-active exit=${rc}) : refus par sécurité (fail-closed)."
-    fi
+    esac
 }
 
 # Refuse d'aller plus loin si le serveur tourne. Toute écriture directe dans le
@@ -408,36 +384,21 @@ Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessai
 # sinon à couper le serveur juste pour savoir ce que la commande aurait fait.
 require_server_stopped() {
     local context="${1:-Maintenance}"
-    if declare -F server_state >/dev/null 2>&1; then
-        local st
-        st="$(server_state)"
-        case "$st" in
-            inactive|activating|deactivating|failed)
-                return 0
-                ;;
-            active)
-                die "Le serveur est actif : cette opération écrit dans le monde et doit se faire SERVEUR ARRÊTÉ.
-Arrête-le d'abord :  pzm server stop 2m --reason \"${context}\""
-                ;;
-            *)
-                die "État serveur indéterminé ('${st}') : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed).
-Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie."
-                ;;
-        esac
-    else
-        # Dégradation sans lib/server_state.sh : distingue l'erreur (exit autre
-        # que 0/3/4 = bus ou systemctl en panne) de l'arrêt (3/4).
-        local rc=0
-        systemctl --user is-active --quiet "${PZ_SERVICE_NAME}" 2>/dev/null || rc=$?
-        if (( rc == 0 )); then
+    local st
+    st="$(server_state)"
+    case "$st" in
+        inactive|activating|deactivating|failed)
+            return 0
+            ;;
+        active)
             die "Le serveur est actif : cette opération écrit dans le monde et doit se faire SERVEUR ARRÊTÉ.
 Arrête-le d'abord :  pzm server stop 2m --reason \"${context}\""
-        fi
-        if (( rc == 3 || rc == 4 )); then
-            return 0
-        fi
-        die "État serveur indéterminé (systemctl is-active exit=${rc}) : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed)."
-    fi
+            ;;
+        *)
+            die "État serveur indéterminé ('${st}') : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed).
+Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie."
+            ;;
+    esac
 }
 
 # Refus « serveur actif », à émettre APRÈS avoir affiché l'aperçu.
@@ -596,75 +557,6 @@ wait_for_server_ready() {
     return 1
 }
 
-# --- Répertoire privé pour marqueurs/verrous (anti-/tmp prévisible) ---------------
-# Même motif que world_lock_path (lib/world_lock.sh) pour le verrou monde : le
-# marqueur de cooldown heapcheck et les verrous /tmp prévisibles laissaient un
-# autre utilisateur local bloquer les restarts (fichier futur) ou les opérations
-# serveur/backup (flock adverse, pré-création hostile). Ce helper donne le même
-# abri à tous : ${XDG_RUNTIME_DIR}/pzmanager/ (géré par pam_systemd, un par
-# utilisateur, insensible à PrivateTmp), avec repli /tmp/pzmanager-<user>/ 0700.
-# Fail-closed : un dossier de repli pré-créé par un tiers (non possédé) fait
-# échouer l'appel (retour 1) au lieu d'y écrire.
-# Usage: private_state_path <nom-fichier>  -> imprime le chemin (crée le dossier 0700)
-private_state_path() {
-    local name="${1:-}" user runtime dir parent owner mode state_file
-    # Nom simple uniquement : pas de chemin (échappée du dossier privé impossible).
-    [[ -n "$name" && "$name" != *"/"* ]] || return 1
-    user="$(id -un 2>/dev/null || echo unknown)"
-    runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}"
-    [[ "$runtime" == /* ]] || return 1
-    # Garder les LF des noms ; les expansions évitent le retrait de LF par $(...).
-    while [[ "$runtime" != / && "$runtime" == */ ]]; do runtime="${runtime%/}"; done
-    if [[ -e "$runtime" || -L "$runtime" ]]; then
-        # Refuser une racine runtime détournée ou possédée par un autre UID.
-        [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || return 1
-        dir="${runtime}/pzmanager"
-    else
-        # Repli sans session pam_systemd ; le dossier doit rester privé.
-        dir="/tmp/pzmanager-${user}"
-    fi
-
-    # Un répertoire final en 0700 ne suffit pas si son parent est remplaçable.
-    # Seul /tmp root:sticky peut être ouvert en écriture à d'autres utilisateurs.
-    parent="${dir%/*}"
-    [[ -n "$parent" ]] || parent=/
-    while :; do
-        while [[ "$parent" != / && "$parent" == */ ]]; do parent="${parent%/}"; done
-        [[ -d "$parent" && ! -L "$parent" ]] || return 1
-        owner="$(stat -c %u -- "$parent" 2>/dev/null)" || return 1
-        mode="$(stat -c %a -- "$parent" 2>/dev/null)" || return 1
-        [[ "$owner" == 0 || -O "$parent" ]] || return 1
-        if (( (8#$mode & 0022) != 0 )); then
-            [[ "$owner" == 0 && -k "$parent" ]] || return 1
-        fi
-        [[ "$parent" == / ]] && break
-        parent="${parent%/*}"
-        [[ -n "$parent" ]] || parent=/
-    done
-
-    if [[ -e "$dir" || -L "$dir" ]]; then
-        [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-    else
-        # Un autre appel peut gagner la création entre le test et mkdir.
-        # Revalider son inode avant chmod, sans créer d'ancêtres.
-        if ! (umask 077; mkdir -m 0700 -- "$dir" 2>/dev/null); then
-            [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-        fi
-    fi
-    chmod 0700 -- "$dir" 2>/dev/null || return 1
-    [[ -d "$dir" && ! -L "$dir" && -O "$dir" &&
-       "$(stat -c %a -- "$dir" 2>/dev/null)" == 700 ]] || return 1
-
-    # Ne pas remettre un chemin prépositionné (symlink, FIFO, hardlink) à un
-    # appelant qui l'ouvrirait en écriture avant d'avoir lui-même pu le vérifier.
-    state_file="${dir}/${name}"
-    if [[ -e "$state_file" || -L "$state_file" ]]; then
-        [[ -f "$state_file" && ! -L "$state_file" && -O "$state_file" ]] || return 1
-        [[ "$(stat -c %h -- "$state_file" 2>/dev/null)" == 1 ]] || return 1
-    fi
-    printf '%s\n' "$state_file"
-}
-
 # --- Verrous d'exclusion mutuelle ---------------------------------------------
 # Tous les verrous du produit passent par flock. Deux propriétés en découlent, et
 # c'est tout ce qu'il faut savoir : le verrou est pris atomiquement (pas de fenêtre
@@ -694,54 +586,6 @@ MAINTENANCE_LOCK_FD=""
 : "${SERVERCTL_LOCK_FILE:=}"
 : "${SERVERCTL_LOCK_FD:=}"
 
-# Le chemin partagé prévisible permettait à un autre utilisateur de tenir
-# un flock adverse. Résoudre seulement à l'acquisition : common.sh sert aussi
-# aux lecteurs et à l'ExecStartPre confiné, qui n'ont pas besoin de ce verrou.
-serverctl_lock_path() {
-    local runtime dir parent owner mode lock_file
-    runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    [[ "$runtime" == /* ]] || return 1
-    if [[ -e "$runtime" || -L "$runtime" ]]; then
-        [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || return 1
-        dir="${runtime}/pzmanager"
-    else
-        dir="/tmp/pzmanager-$(id -un)"
-    fi
-    # Un répertoire privé sous un parent remplaçable ne protège pas son inode.
-    # Le parent sticky possédé par root (/tmp) préserve ses enfants possédés.
-    parent="$(dirname "$dir")"
-    while :; do
-        [[ -d "$parent" && ! -L "$parent" ]] || return 1
-        owner="$(stat -c %u "$parent")" || return 1
-        mode="$(stat -c %a "$parent")" || return 1
-        [[ "$owner" == 0 || -O "$parent" ]] || return 1
-        if (( (8#$mode & 0022) != 0 )); then
-            [[ "$owner" == 0 && -k "$parent" ]] || return 1
-        fi
-        [[ "$parent" == / ]] && break
-        parent="$(dirname "$parent")"
-    done
-    if [[ -e "$dir" || -L "$dir" ]]; then
-        [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-    else
-        # Un autre appel peut gagner la création entre le test et mkdir.
-        # Revalider son inode avant chmod, sans créer d'ancêtres.
-        if ! (umask 077; mkdir -m 0700 -- "$dir" 2>/dev/null); then
-            [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-        fi
-    fi
-    # Même sélection que private_state_path, mais résolue une seule fois :
-    # l'apparition du runtime ne doit pas déplacer le verrou après validation.
-    chmod 0700 -- "$dir" || return 1
-    [[ "$(stat -c %a "$dir")" == 700 ]] || return 1
-    lock_file="${dir}/serverctl.lock"
-    if [[ -e "$lock_file" || -L "$lock_file" ]]; then
-        [[ -f "$lock_file" && ! -L "$lock_file" && -O "$lock_file" ]] || return 1
-        [[ "$(stat -c %h "$lock_file")" == 1 ]] || return 1
-    fi
-    printf '%s\n' "$lock_file"
-}
-
 # Prend un verrou flock NON BLOQUANT sur $1 et publie le fd dans la variable
 # nommée $2. Retour 0 si acquis, 1 si déjà tenu par quelqu'un d'autre.
 # Usage: try_lock /chemin/du.lock NOM_DE_VARIABLE_FD
@@ -760,7 +604,9 @@ try_lock() {
 acquire_serverctl_lock_or_die() {
     local message="${1:-}"
     [[ -n "$message" ]] || message="Une opération serveur ou une écriture dans le monde est déjà en cours. Attends qu'elle se termine."
-    SERVERCTL_LOCK_FILE="$(serverctl_lock_path)" \
+    # Résolu seulement à l'acquisition : common.sh sert aussi aux lecteurs et à
+    # l'ExecStartPre confiné, qui n'ont pas besoin de ce verrou.
+    SERVERCTL_LOCK_FILE="$(private_state_path serverctl.lock)" \
         || die "Répertoire ou fichier du verrou serverctl non sûr : opération refusée."
     if [[ -n "$SERVERCTL_LOCK_FD" ]]; then
         # Une variable héritée ne prouve rien : vérifier l'inode ET l'OFD qui
@@ -822,7 +668,6 @@ case "$_pz_caller" in
     "${_pz_guard_root}"/data/scripts/core/*.sh|"${_pz_guard_root}"/data/scripts/admin/*.sh|"${_pz_guard_root}"/data/scripts/backup/*.sh|"${_pz_guard_root}"/data/scripts/internal/*.sh|"${_pz_guard_root}"/data/scripts/discord/*.sh)
         if [[ "$(readlink -f -- "$0")" == "$(readlink -f -- "$_pz_caller")" ]] \
             && ! { [[ "$_pz_caller" == */core/pz.sh && "${1:-}" == status ]] \
-                || [[ "$_pz_caller" == */internal/checkDocsDuplication.sh ]] \
                 || [[ "$_pz_caller" == */internal/startServer.sh && "${1:-}" == --check ]]; }; then
             if ! python3 "${PZ_MANAGER_ROOT}/data/scripts/lib/shared_memory_budget.py" inside; then
                 exec bash "${PZ_MANAGER_ROOT}/data/scripts/lib/run_in_pz_slice.sh" /bin/bash "$0" "$@"

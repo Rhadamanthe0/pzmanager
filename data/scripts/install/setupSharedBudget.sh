@@ -3,10 +3,8 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [[ "$(id -u)" != 0 ]] || { echo 'Lancer en tant que manager PZ, pas root.' >&2; exit 1; }
-python3 "${SCRIPT_DIR}/../lib/shared_memory_budget.py" identity "${SCRIPT_DIR}/../../../.env"
 source "${SCRIPT_DIR}/../lib/common.sh"
 source_env
-[[ "${PZ_GAME_USER}" == "${PZ_MANAGER_USER}" ]] || die 'Budget commun incompatible avec split multi-UID.'
 acquire_world_lock --required
 acquire_serverctl_lock_or_die
 python3 "${SCRIPT_DIR}/../lib/jvm_memory_budget.py" check \

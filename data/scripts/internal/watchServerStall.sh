@@ -119,7 +119,6 @@ read_service_identity() {
 # Écriture unique du STATE_FILE (7 champs) :
 # pid frame stamp strikes invocation mainpid activeEnter.
 # Inconnu -> "-" (invocation) / "0" (numériques) : format fixe et borné.
-# Ancien format à 4 champs toujours relu (champs manquants = inconnus).
 write_state() {
     printf '%s %s %s %s %s %s %s\n' "$1" "$2" "$3" "$4" \
         "${REQ_INVOCATION:--}" "${REQ_MAINPID:-0}" "${REQ_ACTIVE_ENTER:-0}" > "$STATE_FILE"
@@ -247,12 +246,10 @@ if [[ -f "$STATE_FILE" && ! -L "$STATE_FILE" ]]; then
     read -r prev_pid prev_frame prev_stamp strikes prev_inv prev_main prev_enter < "$STATE_FILE" || true
     # Borner avant toute arithmétique ; 10# empêche l'interprétation octale.
     if [[ "$prev_pid" =~ ^[0-9]{1,18}$ && "$prev_frame" =~ ^[0-9]{1,18}$ &&
-          "$prev_stamp" =~ ^[0-9]{1,18}$ && "$strikes" =~ ^[0-9]{1,9}$ ]]; then
+          "$prev_stamp" =~ ^[0-9]{1,18}$ && "$strikes" =~ ^[0-9]{1,9}$ &&
+          "$prev_inv" =~ ^([0-9a-fA-F]{32}|-)$ && "$prev_main" =~ ^[0-9]{1,20}$ &&
+          "$prev_enter" =~ ^[0-9]{1,20}$ ]]; then
         strikes=$((10#$strikes))
-        # Champs C13 absents (ancien format) ou malformés = inconnus.
-        [[ "${prev_inv:-}" =~ ^([0-9a-fA-F]{32}|-)$ ]] || prev_inv="-"
-        [[ "${prev_main:-}" =~ ^[0-9]{1,20}$ ]] || prev_main="0"
-        [[ "${prev_enter:-}" =~ ^[0-9]{1,20}$ ]] || prev_enter="0"
     else
         prev_pid=""; prev_frame=""; prev_stamp=""; strikes=0
         prev_inv="-"; prev_main="0"; prev_enter="0"
@@ -300,12 +297,10 @@ fi
 # le seuil pour le prochain relevé : sinon strikes > STALL_SAMPLES empêchait
 # toute nouvelle tentative après la libération. Ne pas capturer inutilement
 # avant ce refus ; le mode diagnostic seul reste utilisable sans WORLD.
-if [[ "${STALL_AUTO_RESTART:-1}" == 1 ]] && declare -F acquire_world_lock >/dev/null 2>&1; then
-    if ! acquire_world_lock --try; then
-        log "stallwatch: verrou monde occupé — diagnostic et SIGKILL différés."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
+if [[ "${STALL_AUTO_RESTART:-1}" == 1 ]] && ! acquire_world_lock --try; then
+    log "stallwatch: verrou monde occupé — diagnostic et SIGKILL différés."
+    write_state "$pid" "$frame" "$stamp" 0
+    exit 0
 fi
 # Le FD reste hérité par le restart enfant ; l'identité sera revérifiée après
 # les captures et juste avant SIGKILL pour ne jamais tuer un nouveau boot.

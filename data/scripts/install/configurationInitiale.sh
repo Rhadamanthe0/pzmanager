@@ -49,6 +49,7 @@ if [[ "${EUID:-0}" -eq 0 ]]; then
     unset _trusted
 fi
 source "${SCRIPT_DIR}/../lib/common.sh"
+source "${SCRIPT_DIR}/../lib/install_common.sh"
 # common déduit la racine du CODE ; ce helper administre une installation
 # distincte, explicitement désignée (jamais déduite de /usr/local).
 if [[ -n "$INSTALL_MANAGER_ROOT" ]]; then
@@ -94,16 +95,12 @@ load_root_env_declarative() {
     local lib1="${SCRIPT_DIR}/../lib/env_parse.sh"
     # shellcheck disable=SC1090
     . "$lib1"
-    if declare -F parse_env_declarative >/dev/null 2>&1; then
-        if [[ -f "$env_file" ]]; then
-            parse_env_declarative "$env_file" || die "Profil déclaratif invalide : restauration/installation refusée."
-        fi
+    if [[ -f "$env_file" ]]; then
+        parse_env_declarative "$env_file" || die "Profil déclaratif invalide : restauration/installation refusée."
     fi
     if [[ -n "$INSTALL_MANAGER_ROOT" ]]; then
         [[ "${PZ_USER:-$manager_name}" == "$manager_name" && "${PZ_HOME:-$manager_home}" == "$manager_home" ]] \
             || die "Identité/home déclarés incompatibles avec le propriétaire de l'installation."
-        [[ "${PZ_MANAGER_USER:-$manager_name}" == "$manager_name" && "${PZ_GAME_USER:-$manager_name}" == "$manager_name" ]] \
-            || die "Les identités jeu/manager doivent correspondre au propriétaire de l'installation."
         [[ "$(realpath -e -- "${PZ_MANAGER_DIR:-$INSTALL_MANAGER_ROOT}")" == "$(realpath -e -- "$INSTALL_MANAGER_ROOT")" ]] \
             || die "Alias PZ_MANAGER_DIR contradictoire avec la racine explicite."
         PZ_USER="$manager_name"
@@ -112,11 +109,6 @@ load_root_env_declarative() {
     fi
     : "${PZ_USER:=pzuser}"
     : "${PZ_HOME:=/home/${PZ_USER}}"
-    # C17 (split-users) : défaut = PZ_USER pour les deux (mono-user inchangé).
-    : "${PZ_GAME_USER:=${PZ_USER}}"
-    : "${PZ_MANAGER_USER:=${PZ_USER}}"
-    : "${PZ_GAME_HOME:=/home/${PZ_GAME_USER}}"
-    : "${PZ_MANAGER_HOME:=/home/${PZ_MANAGER_USER}}"
     : "${PZ_MANAGER_DIR:=${INSTALL_MANAGER_ROOT:-${PZ_HOME}/pzmanager}}"
     : "${PZ_DATA_DIR:=${PZ_MANAGER_DIR}/data}"
     : "${PZ_INSTALL_DIR:=${PZ_DATA_DIR}/pzserver}"
@@ -146,7 +138,7 @@ load_root_env_declarative() {
     : "${PZ_JDK_SOURCE:=debian}"
     : "${BACKUP_DIR:=${PZ_DATA_DIR}/dataBackups}"
     : "${SYNC_BACKUPS_DIR:=${PZ_DATA_DIR}/fullBackups}"
-    export PZ_USER PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_INSTALL_DIR PZ_SOURCE_DIR \
+    export PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_INSTALL_DIR PZ_SOURCE_DIR \
         PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH \
         STEAMCMD_PATH STEAM_APP_ID STEAM_BETA_BRANCH STEAM_LOGIN \
         JAVA_VERSION JAVA_PACKAGE JAVA_PATH PZ_JDK_SOURCE \
@@ -181,12 +173,6 @@ readonly AUTOMATION_TIMERS=(
     pz-heapcheck.timer
     pz-stallwatch.timer
 )
-
-# Après le premier changement d'UID, exécuter directement : sudo fermerait
-# les descripteurs WORLD/SERVERCTL hérités par les helpers et leurs descendants.
-as_manager() {
-    if [[ "$(id -un)" == "$PZ_USER" ]]; then "$@"; else sudo -u "$PZ_USER" "$@"; fi
-}
 
 # Le service tourne en --user : sans session ouverte, XDG_RUNTIME_DIR n'existe
 # pas et systemctl --user échoue. Renvoie le chemin sur stdout.
@@ -294,38 +280,6 @@ refuse_sudoers_from_backup() {
 
     if [[ -d "$backup_path/etc/sudoers.d" ]] || [[ -f "$backup_path$PZ_HOME/sudoers-${PZ_USER}" ]]; then
         echo "sudoers non restauré, régénéré depuis le template (install_sudoers)." >&2
-    fi
-}
-
-# C16 : régénération du sudoers depuis le template (reprise d'install_sudoers
-# de setupSystem.sh, qui reste la référence à l'installation). Dest
-# surchargeable (PZ_SUDOERS_DEST) pour les tests.
-install_sudoers() {
-    local templates_dir="${SCRIPT_DIR}/../../setupTemplates"
-    local template="${templates_dir}/pzuser-sudoers"
-    local dest="${PZ_SUDOERS_DEST:-/etc/sudoers.d/${PZ_USER}}"
-
-    if [[ ! -f "$template" ]]; then
-        echo "[ERROR] Template sudoers introuvable: $template" >&2
-        return 1
-    fi
-
-    # Temporaire privé sur le même FS : validation et permissions précèdent la
-    # publication atomique, sans altérer le sudoers précédent en cas d'échec.
-    local staged
-    staged="$(mktemp "$(dirname "$dest")/.${PZ_USER}-sudoers.XXXXXX")" || return 1
-    # shellcheck disable=SC2064
-    trap "rm -f '${staged}'" RETURN
-    sed -e "s|__PZ_USER__|${PZ_USER}|g" -e "s|__PZ_HOME__|${PZ_HOME}|g" "$template" > "$staged" || return 1
-
-    if visudo -cf "$staged"; then
-        chown root:root -- "$staged" || return 1
-        chmod 440 -- "$staged" || return 1
-        mv -fT -- "$staged" "$dest" || return 1
-        echo "[INFO] Sudoers installé: $dest"
-    else
-        echo "[ERROR] Fichier sudoers invalide, installation annulée" >&2
-        return 1
     fi
 }
 
@@ -451,7 +405,7 @@ PYEOF
 }
 
 # Refuse liens, fichiers spéciaux et modes setuid/setgid dans un arbre
-# extrait (config/ ET zomboid/, ancien format inclus), avant toute copie
+# extrait (config/ ET zomboid/), avant toute copie
 # privilégiée. Racine absente = rien à contrôler.
 refuse_irregular_restore_tree() {
     local root="${1:-}"
@@ -572,39 +526,6 @@ prepare_restore_units() {
     fi
 }
 
-prepare_restore_game_source() {
-    # $1 = racine de config du backup ; $2 (optionnel) = dossier des données de jeu
-    # déjà extraites (nouveau format ZIP : zomboid/ = Saves/db/Server/Lua). Si $2 est
-    # vide, on retombe sur l'ancien format (zip interne Zomboid_Latest_Full.zip).
-    local cfg_root="$1" game_root="${2:-}"
-    local src=""
-
-    if [[ -n "$game_root" && -d "$game_root" ]]; then
-        src="$game_root"
-    else
-        local zip_file="$cfg_root$PZ_HOME/Zomboid_Latest_Full.zip"
-        [[ -f "$zip_file" ]] || return 0
-        # L'ancien ZIP est lui aussi extrait uniquement en staging privé.
-        src="$(mktemp -d "$cfg_root/.legacy-world-XXXXXXXX")" || die "Staging de l'ancien ZIP impossible."
-        python3 - "$zip_file" "$src" <<'PYZIP' || die "Ancienne archive invalide."
-import pathlib, stat, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive:
-    for entry in archive.infolist():
-        path = pathlib.PurePosixPath(entry.filename)
-        mode = entry.external_attr >> 16
-        if (path.is_absolute() or '..' in path.parts or '\\' in entry.filename
-                or not path.parts or path.parts[0] != 'latest'
-                or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))):
-            raise ValueError('Chemin ancien ZIP refusé: ' + entry.filename)
-    archive.extractall(sys.argv[2])
-PYZIP
-        src="$src/latest"
-    fi
-
-    [[ -n "$src" && -d "$src" ]] || return 0
-    printf '%s\n' "$src"
-}
-
 restore_zomboid_data() {
     local src="${2:-}"
     [[ -n "$src" && -d "$src" ]] || return 0
@@ -628,7 +549,7 @@ restore_zomboid_data() {
     cp -a "${SCRIPT_DIR}/.." "$runtime_root/data/scripts" || die "Copie du métier impossible."
     : > "$runtime_root/.env"
     for key in PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SOURCE_DIR PZ_INSTALL_DIR \
-        PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME; do
+        PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH; do
         [[ -v "$key" ]] || continue
         printf 'export %s=%q\n' "$key" "${!key}" >> "$runtime_root/.env"
     done
@@ -646,8 +567,6 @@ restore_zomboid_data() {
 }
 
 restore_backup() {
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : split multi-UID non pris en charge, aucun fichier modifié."
     # Flags dans tout ordre : restore PATH [--force] [--restore-ssh].
     local backup_path="" arg
     for arg in "$@"; do
@@ -660,7 +579,7 @@ restore_backup() {
     local cfg_root game_root="" tmp_extract=""
 
     if [[ -f "$backup_path" && "$backup_path" == *.zip ]]; then
-        # Nouveau format : UN seul ZIP (config/ + zomboid/). L'original est
+        # Une sauvegarde est UN seul ZIP (config/ + zomboid/). L'original est
         # d'abord copié (O_NOFOLLOW, fichier régulier seul) dans le staging
         # privé root créé ci-dessous : validation et extraction ne lisent
         # que cette copie. Un remplacement de l'original entre les deux,
@@ -677,16 +596,6 @@ restore_backup() {
         unzip -o -q "$tmp_extract/.archive.zip" -d "$tmp_extract" || die "Extraction de restauration impossible."
         cfg_root="$tmp_extract/config"
         [[ -d "$tmp_extract/zomboid" ]] && game_root="$tmp_extract/zomboid"
-    elif [[ -d "$backup_path" ]]; then
-        # Ancien format : dossier fullBackups/<ts>/ (config en vrac + zip interne).
-        # Même discipline : refus du lien à la source, copie complète dans le
-        # staging privé root, et seul ce staging est contrôlé puis utilisé.
-        [[ ! -L "$backup_path" ]] \
-            || die "Dossier de restauration symbolique refusé : rien n'est restauré."
-        tmp_extract="$(mktemp -d /tmp/pzmanager-restore-XXXXXXXX)" || die "Staging de restauration impossible."
-        trap 'rm -rf -- "${tmp_extract:-}" 2>/dev/null || true' RETURN EXIT
-        cp -a -- "$backup_path/." "$tmp_extract/" || die "Copie de restauration impossible."
-        cfg_root="$tmp_extract"
     else
         echo "Usage: $0 restore ${SYNC_BACKUPS_DIR}/YYYY-MM-DD_HH-MM-SS-<pid>.zip [--force] [--restore-ssh]"
         echo -e "\nSauvegardes disponibles :"
@@ -702,11 +611,6 @@ restore_backup() {
     if [[ "$RESTORE_SSH" == true && -d "$cfg_root$PZ_HOME/.ssh" ]]; then
         validate_ssh_tree "$cfg_root$PZ_HOME/.ssh"
     fi
-    game_root="$(prepare_restore_game_source "$cfg_root" "$game_root")" \
-        || die "Source de restauration refusée avant préparation des unités."
-    # L'extraction de l'ancien ZIP interne ajoute un arbre : même contrôle
-    # sur la source du jeu avant sa copie privilégiée.
-    refuse_irregular_restore_tree "$game_root"
     prepare_restore_units || die "Préflight restauration refusé avant mutation du monde."
     # Le métier doit réussir avant tout remplacement de code/configuration.
     # Frontière de confiance : root ne fait que valider, extraire et copier
@@ -889,9 +793,6 @@ install_systemd_services() {
     echo "Installation des services systemd..."
     as_manager mkdir -p "$systemd_dir"
 
-    # Un plafond --user ne peut pas agréger deux UID distincts.
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : mode split multi-UID non pris en charge."
     as_manager cp "$templates_dir/pz.slice" "$systemd_dir/pz.slice"
 
     # Outside Zomboid so that a full restore cannot move the pending intent.
@@ -957,12 +858,10 @@ generate_admin_password() {
 
     # Générer un mot de passe admin pour le premier démarrage
     local password; password="$(generate_password)"
-    # Propriétaire = compte du service (PZ_MANAGER_USER, = PZ_USER en
-    # mono-user) : créé par root, le fichier serait sinon root-owned et donc
+    # Propriétaire = compte du service : créé par root, le fichier serait sinon
     # illisible pour le service. Créer le fichier DÉJÀ en 600 : un `echo >`
     # suivi d'un chmod le laisse lisible par tous (umask 022) le temps de
     # l'écriture.
-    local owner="${PZ_MANAGER_USER:-${PZ_USER:-pzuser}}"
     as_manager install -m 600 /dev/null "$password_file"
     printf '%s\n' "$password" | as_manager tee "$password_file" >/dev/null
     as_manager chmod 600 "$password_file"
@@ -1024,8 +923,6 @@ install_zomboid_manager() {
 }
 
 install_zomboid() {
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : split multi-UID non pris en charge, aucun fichier modifié."
     local do_server_install=true runtime_dir
     echo "=== Installation serveur Project Zomboid (utilisateur: $PZ_USER) ==="
     if [[ -f "$PZ_INSTALL_DIR/ProjectZomboid64" ]] && ! confirm_action "Réinstaller/mettre à jour le serveur ?"; then

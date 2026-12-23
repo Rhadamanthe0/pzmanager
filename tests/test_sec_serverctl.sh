@@ -49,10 +49,6 @@ mkdir -m 0700 "$SANDBOX/runtime"
 
 # La bibliothèque doit rester utilisable même quand aucun verrou ne peut être créé.
 check run 'export XDG_RUNTIME_DIR="$TEST_SANDBOX/absent"; true'
-if ! run 'declare -F serverctl_lock_path >/dev/null'; then
-    echo '[FAIL] serverctl utilise encore le verrou partagé prévisible sous /tmp.' >&2
-    exit 1
-fi
 
 # La configuration XDG peut être posée après le sourçage. Umask ouvert sans fuite.
 check run 'export XDG_RUNTIME_DIR="$TEST_SANDBOX/runtime"; umask 000; acquire_serverctl_lock_or_die; [[ "$SERVERCTL_LOCK_FILE" == "$XDG_RUNTIME_DIR/pzmanager/serverctl.lock" && -n "$SERVERCTL_LOCK_FD" ]]; [[ "$(stat -c %a "$XDG_RUNTIME_DIR/pzmanager")" == 700 ]]'
@@ -111,7 +107,7 @@ rc=$?
 set -e
 check test "$rc" -eq 1
 
-# La résolution du repli ne doit pas être rejouée par le helper générique.
-# Simuler l'apparition hostile du runtime dans cette ancienne fenêtre.
-check run 'export XDG_RUNTIME_DIR="$TEST_SANDBOX/partage/nouveau"; private_state_path() { mkdir -p "$XDG_RUNTIME_DIR/pzmanager"; printf "%s\n" "$XDG_RUNTIME_DIR/pzmanager/serverctl.lock"; }; acquire_serverctl_lock_or_die; [[ "$SERVERCTL_LOCK_FILE" != "$XDG_RUNTIME_DIR/pzmanager/serverctl.lock" ]]'
+# Le repli est résolu une seule fois : l'apparition du runtime pendant la
+# validation ne doit pas déplacer le verrou.
+check run 'export XDG_RUNTIME_DIR="$TEST_SANDBOX/partage/nouveau"; chmod() { mkdir -p "$XDG_RUNTIME_DIR/pzmanager"; command chmod "$@"; }; acquire_serverctl_lock_or_die; [[ -d "$XDG_RUNTIME_DIR/pzmanager" && "$SERVERCTL_LOCK_FILE" == "/tmp/pzmanager-$SERVERCTL_TEST_USER/serverctl.lock" ]]'
 echo "SEC SERVERCTL: OK ($PASS contrôles)"

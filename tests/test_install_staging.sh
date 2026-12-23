@@ -380,12 +380,6 @@ echo 'OK parser manquant refusé sans chargement de copie plate.'
 #!/bin/bash
 set -euo pipefail
 kind="$1"; home="$2"; helper="$3"
-unset PZ_GAME_HOME PZ_MANAGER_HOME PZ_GAME_USER PZ_MANAGER_USER
-case "$kind" in
-    explicit_equal) export PZ_GAME_HOME="$home" PZ_MANAGER_HOME="$home" ;;
-    explicit_distinct) export PZ_GAME_HOME=/srv/game-override PZ_MANAGER_HOME=/srv/override ;;
-    empty) export PZ_GAME_HOME='' PZ_MANAGER_HOME='' ;;
-esac
 if [[ "$kind" == default ]]; then
     source "$helper/setupSystem.sh" pzauditnss "$home/pzmanager/.env"
 else
@@ -396,10 +390,10 @@ install_packages() { echo BOUNDARY-packages; }
 configure_firewall() { echo BOUNDARY-firewall; }
 install_sudoers() { echo BOUNDARY-sudoers; }
 main
-printf 'RESOLVED home=%s game_home=%s manager_home=%s\n' "$PZ_HOME" "$PZ_GAME_HOME" "$PZ_MANAGER_HOME"
+printf 'RESOLVED home=%s\n' "$PZ_HOME"
 NSSCASE
     chmod 0755 /tmp/nss-main-case.sh
-    for kind in default unset empty explicit_equal explicit_distinct file_homes split; do
+    for kind in default manager_root two_accounts other_account; do
         home=/srv/pzauditnss
         [[ "$kind" != default ]] || home=/home/pzauditnss
         sed -i "s|^pzauditnss:.*|pzauditnss:x:65533:65533::$home:/bin/bash|" /etc/passwd
@@ -413,11 +407,11 @@ NSSCASE
             chmod 0644 "$target/.ssh/id_fixture" "$target/.bashrc" "$target/pzmanager/.env"
         done
         chmod 0755 /srv /home
-        if [[ "$kind" == file_homes ]]; then
-            printf 'PZ_GAME_HOME=/srv/override\nPZ_MANAGER_HOME=/srv/override\n' >> "$home/pzmanager/.env"
-        elif [[ "$kind" == split ]]; then
-            printf 'PZ_GAME_USER=pzother\nPZ_MANAGER_USER=pzauditnss\n' >> "$home/pzmanager/.env"
-        fi
+        case "$kind" in
+            manager_root) printf 'PZ_GAME_USER="${PZ_USER}"\nPZ_MANAGER_USER=pzauditnss\n' >> "$home/pzmanager/.env" ;;
+            two_accounts) printf 'PZ_GAME_USER=pzother\nPZ_MANAGER_USER=pzauditnss\n' >> "$home/pzmanager/.env" ;;
+            other_account) printf 'PZ_GAME_USER=pzother\nPZ_MANAGER_USER=pzother\n' >> "$home/pzmanager/.env" ;;
+        esac
         before="$(stat -c '%u:%g:%a:%s' "$home" "$home/.ssh" "$home/.ssh/id_fixture" "$home/pzmanager/.env"; sha256sum "$home/pzmanager/.env" "$home/.ssh/id_fixture")"
         rc=0
         PATH="/test-bin:$PATH" bash /tmp/nss-main-case.sh "$kind" "$home" "$helper" > /tmp/nss-case.log 2>&1 || rc=$?
@@ -426,19 +420,16 @@ NSSCASE
         for target in /srv/pzauditnss /home/pzauditnss /srv/override; do
             stat -c 'MODE %n %u:%a' "$target" "$target/.ssh" "$target/.ssh/id_fixture" "$target/pzmanager/.env"
         done
-        if [[ "$kind" == split ]]; then
+        if [[ "$kind" == *_account* ]]; then
             [[ "$rc" != 0 ]]
-            grep -q 'split multi-UID' /tmp/nss-case.log
+            grep -q 'deux comptes différents' /tmp/nss-case.log
             if grep -q BOUNDARY- /tmp/nss-case.log; then exit 1; fi
             [[ "$(stat -c '%u:%g:%a:%s' "$home" "$home/.ssh" "$home/.ssh/id_fixture" "$home/pzmanager/.env"; sha256sum "$home/pzmanager/.env" "$home/.ssh/id_fixture")" == "$before" ]]
             continue
         fi
         [[ "$rc" == 0 ]]
-        target="$home"; game_home="$home"
-        if [[ "$kind" == explicit_distinct ]]; then
-            target=/srv/override; game_home=/srv/game-override
-        fi
-        grep -qF "RESOLVED home=$home game_home=$game_home manager_home=$target" /tmp/nss-case.log
+        target="$home"
+        grep -qxF "RESOLVED home=$home" /tmp/nss-case.log
         [[ "$(stat -c '%u:%a' "$target")" == 65533:750 ]]
         [[ "$(stat -c '%u:%a' "$target/.ssh")" == 65533:700 ]]
         [[ "$(stat -c '%u:%a' "$target/.ssh/id_fixture")" == 65533:600 ]]
@@ -454,10 +445,10 @@ NSSCASE
     # Le refus de provenance reste antérieur au chargement ou à main.
     chmod o+w "$helper/setupSystem.sh"
     rc=0
-    PATH="/test-bin:$PATH" bash /tmp/nss-main-case.sh unset "$home" "$helper" > /tmp/nss-untrusted.log 2>&1 || rc=$?
+    PATH="/test-bin:$PATH" bash /tmp/nss-main-case.sh manager_root "$home" "$helper" > /tmp/nss-untrusted.log 2>&1 || rc=$?
     chmod o-w "$helper/setupSystem.sh"
     [[ "$rc" != 0 ]]
     grep -q 'Helpers root modifiables par un tiers' /tmp/nss-untrusted.log
     if grep -q BOUNDARY- /tmp/nss-untrusted.log; then exit 1; fi
 )
-echo 'OK main : home NSS, défaut standard/vide, surcharges root, homes .env ignorés, split et helper non fiable refusés.'
+echo 'OK main : home NSS, défaut standard, .env à deux comptes et helper non fiable refusés.'

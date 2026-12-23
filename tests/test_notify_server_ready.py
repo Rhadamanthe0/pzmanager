@@ -42,9 +42,10 @@ class ReadyNotificationTests(unittest.TestCase):
         self.script.chmod(0o755)
         self.discord.chmod(0o755)
         common_source = (ROOT / "data/scripts/lib/common.sh").read_text()
-        helper_start = common_source.index("private_state_path() {")
-        helper_end = common_source.index("\n}\n", helper_start) + 2
-        private_state_helper = common_source[helper_start:helper_end]
+        lock_source = (ROOT / "data/scripts/lib/world_lock.sh").read_text()
+        helper_start = lock_source.index("private_state_path() {")
+        helper_end = lock_source.index("\n}\n", helper_start) + 2
+        private_state_helper = lock_source[helper_start:helper_end]
         console_start = common_source.index('console_players_responded() {')
         console_end = common_source.index('\n}\n', console_start) + 2
         console_helper = common_source[console_start:console_end]
@@ -329,39 +330,6 @@ class ReadyNotificationTests(unittest.TestCase):
         self.assertEqual(self.sent_count(), 0)
         (self.root / "invocation").write_text(BOOT_B)
         self.assertEqual(self.run_ready(env=dict(self.env, INVOCATION_ID=BOOT_B)).returncode, 0)
-        self.assertEqual(self.sent_count(), 1)
-
-    def test_legacy_maintenance_flag_consumed_once(self):
-        flag = self.manager / ".silent_next_start"
-        (self.manager / "logs").mkdir()
-        flag.touch()
-        first = self.run_ready()
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertTrue(flag.exists())
-        self.assertEqual(self.sent_count(), 0)
-        self.assertTrue((self.manager / "logs/.legacy_silent_next_start_consumed").exists())
-        second = self.run_ready()
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(self.sent_count(), 0)
-        (self.root / "invocation").write_text(BOOT_B)
-        newer = self.run_ready(env=dict(self.env, INVOCATION_ID=BOOT_B))
-        self.assertEqual(newer.returncode, 0, newer.stderr)
-        self.assertEqual(self.sent_count(), 1)
-
-    def test_new_maintenance_flag_supersedes_legacy(self):
-        (self.manager / "logs").mkdir()
-        (self.manager / ".silent_next_start").touch()
-        (self.manager / "logs/.silent_next_start").touch()
-        first = self.run_ready()
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(self.sent_count(), 0)
-        self.assertFalse((self.manager / "logs/.silent_next_start").exists())
-        second = self.run_ready()
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(self.sent_count(), 0)
-        (self.root / "invocation").write_text(BOOT_B)
-        newer = self.run_ready(env=dict(self.env, INVOCATION_ID=BOOT_B))
-        self.assertEqual(newer.returncode, 0, newer.stderr)
         self.assertEqual(self.sent_count(), 1)
 
     def test_silence_flag_path_is_writable_by_hardened_service(self):

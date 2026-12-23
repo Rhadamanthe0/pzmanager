@@ -74,7 +74,7 @@ script = r"""
 set -euo pipefail
 source "$1"
 world_path="$(world_lock_path)"
-server_path="$(serverctl_lock_path)"
+server_path="$(private_state_path serverctl.lock)"
 [[ "$world_path" == "$XDG_RUNTIME_DIR/pzmanager/world.lock" ]]
 [[ "$server_path" == "$XDG_RUNTIME_DIR/pzmanager/serverctl.lock" ]]
 acquire_world_lock

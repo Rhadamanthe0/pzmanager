@@ -207,7 +207,7 @@ for lock in WORLD SERVERCTL; do
             path="$(world_lock_path)"; exec {fd}>"$path"
             export PZ_WORLD_LOCK_DEPTH=1 PZ_WORLD_LOCK_FD="$fd"
         else
-            path="$(serverctl_lock_path)"; exec {fd}>"$path"
+            path="$(private_state_path serverctl.lock)"; exec {fd}>"$path"
             export SERVERCTL_LOCK_FILE="$path" SERVERCTL_LOCK_FD="$fd"
         fi
         exec bash -eu -c "$4" _ "$1/data/scripts/install/configurationInitiale.sh" "$2"

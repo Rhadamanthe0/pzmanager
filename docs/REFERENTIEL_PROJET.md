@@ -35,9 +35,11 @@ Détails : [USAGE](USAGE.md), [Writing](WRITING_TEXT_ONLY.md), [Discord](DISCORD
 
 Racine Zomboid : mondes, comptes, configuration ; sauvegardes, ancienneté, récupération : cycles distincts. Journal transactionnel hors racine, survivant à son déplacement. `.env` porte configuration/secrets ; compte dédié, dont le seul droit root est le redémarrage de la machine. L'installateur, lancé en root, installe Java, les scripts root et le sudoers, même sur une installation existante. Les mises à jour du système mettent Java à jour. Modifier un autre modèle que celui du sudoers n’actualise pas les installations existantes.
 
+Un fichier « maintenance en cours » est créé juste avant la demande d’arrêt du jeu. Même après un échec, il reste en place jusqu’à ce que la maintenance valide le démarrage du jeu ou que le redémarrage de la machine soit accepté. Une maintenance qui trouve ce fichier relance d’abord le jeu. Si l’état du jeu ou du monde interdit cette relance, ou si elle échoue, la maintenance s’arrête en échec avec une alerte.
+
 **Cible proposée.** Contrôles dans le composant responsable, erreurs jusqu’à l’appelant, données externes/sauvegardées validées avant commande/chemin/SQL/écriture. Secrets/états privés réservés au propriétaire, chemins non fiables refusés, protections systemd préservées ; paramètres appelant sans preuve d’autorisation/verrou. Transaction inachevée : démarrage interdit jusqu’à récupération choisie et vérifiée, sans effacer les preuves ni reprendre automatiquement l’écriture.
 
-**Exécution existante.** Debian/Ubuntu, systemd, cgroup v2 ; budget `pz.slice` partagé jeu/gestion, sans swap ; UID jeu/manager distincts refusés. Compatibilité des outils multi-utilisateurs non établie. **Cible proposée.** Préserver ce budget et ses refus. [ARCHITECTURE](ARCHITECTURE.md).
+**Exécution existante.** Debian/Ubuntu, systemd, cgroup v2 ; budget `pz.slice` partagé jeu/gestion, sans swap ; un seul compte pour le jeu et la gestion ; un `.env` qui désigne deux comptes différents est refusé. **Cible proposée.** Préserver ce budget et ses refus. [ARCHITECTURE](ARCHITECTURE.md).
 
 ## 4. Contraintes et invariants
 

@@ -82,7 +82,7 @@ class SharedGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             jvm.validate_config({"vmArgs": ["-Xmx16g"]}, limit)
 
-    def test_identity_is_read_only_and_bot_split_refuses_before_any_copy(self):
+    def test_identity_is_read_only_and_bot_refuses_two_accounts_before_any_copy(self):
         env_file = self.root / "env"
         env_file.write_text('export PZ_USER="$(id -un)"\nPZ_GAME_USER="${PZ_USER}"\n')
         shared.check_identity(env_file, user="pzuser")
@@ -91,6 +91,10 @@ class SharedGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             shared.check_identity(env_file, user="pzuser")
         self.assertEqual(env_file.read_bytes(), original)
+        # Les deux anciennes clés d'accord entre elles, mais pas avec PZ_USER.
+        env_file.write_text('PZ_USER=pzuser\nPZ_GAME_USER=pzmgr\nPZ_MANAGER_USER=pzmgr\n')
+        with self.assertRaises(ValueError):
+            shared.check_identity(env_file, user="pzuser")
         env_file.write_text('PZ_GAME_USER="$(touch sentinel)"\n')
         with self.assertRaises(ValueError):
             shared.check_identity(env_file, user="pzuser")
@@ -118,7 +122,7 @@ class SharedGuard(unittest.TestCase):
                                 "PATH": str(bin_dir) + ":" + os.environ["PATH"]},
                                 capture_output=True, text=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("split multi-UID", result.stderr)
+        self.assertIn("deux comptes différents", result.stderr)
         self.assertEqual(list(home.iterdir()), [])
 
     def test_all_services_socket_and_cpu_scope_are_placed(self):

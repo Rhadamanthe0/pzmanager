@@ -14,56 +14,24 @@ source_env
 # Même emplacement persistant et inscriptible que notifyServerReady.sh :
 # la racine pzmanager n'est pas modifiable depuis zomboid.service durci.
 readonly SILENT_FLAG_FILE="${PZ_MANAGER_DIR}/logs/.silent_next_start"
-readonly LEGACY_SILENT_FLAG_FILE="${PZ_MANAGER_DIR}/.silent_next_start"
 
-# C9 : machine à états récupérable (minimum de changements, inline).
-# Fichier d'état : ${XDG_RUNTIME_DIR}/pzmanager/maintenance.state si le runtime
-# existe (partagé, insensible à PrivateTmp comme le verrou monde), sinon repli
-# ${PZ_MANAGER_DIR}/.maintenance.state. PZ_MAINT_STATE_FILE permet aux tests de
-# rediriger l'état vers un sandbox.
-# États : INIT→STOPPED→SYSTEM→STEAM→MODS→BACKUP→SELF→DONE/FAILED. L'état est
-# écrit AVANT chaque phase ; la reprise est armée AVANT le stop (fichier
-# ${STATE}.recovery_armed + trap EXIT déjà posé) et n'est désarmée qu'après la
-# validation finale (service actif + JVM + ready). Une relance qui trouve un
-# état non terminal + reprise armée = crash mid-maintenance -> rollback minimal
-# (redémarrage serveur + message) puis reprise du parcours.
-maint_state_file() {
-    local runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}"
-    if [[ -n "$runtime" && -d "$runtime" ]] && mkdir -p "${runtime}/pzmanager" 2>/dev/null; then
-        printf '%s\n' "${runtime}/pzmanager/maintenance.state"
-    else
-        printf '%s\n' "${PZ_MANAGER_DIR}/.maintenance.state"
-    fi
-}
-readonly MAINT_STATE_FILE="${PZ_MAINT_STATE_FILE:-$(maint_state_file)}"
-readonly MAINT_RECOVERY_FILE="${MAINT_STATE_FILE}.recovery_armed"
-maint_set_state() {
-    printf '%s\n' "$1" > "${MAINT_STATE_FILE}" 2>/dev/null || true
-    log "État maintenance: $1" || true
-}
-maint_arm_recovery() {
-    : > "${MAINT_RECOVERY_FILE}" 2>/dev/null || true
-}
-maint_disarm_recovery() {
-    rm -f "${MAINT_RECOVERY_FILE}" 2>/dev/null || true
-}
-# Une reprise interrompue doit aboutir avant de recommencer la maintenance.
+# Délai de grâce, attente des verrous et fichier « maintenance en cours » :
+# partagés avec le garde de pz-maintenance.service
+# (lib/maintenance_reboot_guard.sh).
+source "${SCRIPT_DIR}/../lib/maintenance_grace.sh"
+
+# Une maintenance précédente interrompue : relancer le jeu avant de recommencer.
+# Relance interdite ou échouée : la maintenance s'arrête et garde le fichier.
 maint_detect_interrupted() {
-    local prev=""
-    [[ -f "${MAINT_STATE_FILE}" ]] && prev="$(cat "${MAINT_STATE_FILE}" 2>/dev/null || true)"
-    case "$prev" in
-        INIT|STOPPED|SYSTEM|STEAM|MODS|BACKUP|SELF|FAILED)
-            if [[ -f "${MAINT_RECOVERY_FILE}" ]]; then
-                log "Reprise après interruption (état précédent: ${prev}) — redémarrage de sécurité."
-                if maint_restart_recovery "Reprise après interruption de maintenance (${prev})" \
-                    "Maintenance précédente interrompue (${prev})" false; then
-                    return 0
-                fi
-                maint_set_state "FAILED"
-                return 1
-            fi
-            ;;
-    esac
+    local file step
+    file="$(maint_progress_file)" \
+        || die "Fichier « maintenance en cours » non sûr ou inaccessible."
+    [[ -f "$file" ]] || return 0
+    step="$(cat "$file" 2>/dev/null || true)"
+    step="${step:-inconnue}"
+    log "Reprise après interruption (étape : ${step}) — redémarrage de sécurité."
+    maint_restart_recovery "Reprise après interruption de maintenance (${step})" \
+        "Maintenance précédente interrompue (${step})" false
 }
 
 # Réutiliser les observations du backup et la règle d'arrêt de pz.sh : un échec de
@@ -100,6 +68,7 @@ maint_restart_recovery() {
     fi
     if "${SCRIPT_DIR}/../core/pz.sh" start now --reason "$reason" --automatic; then
         if validate_final_start; then
+            maint_progress_clear
             notify "$context — serveur prêt (disponibilité vérifiée)." || true
             return 0
         fi
@@ -374,13 +343,10 @@ restart_server_on_failure() {
     if [[ "${MAINT_REBOOT_FORCED:-false}" == true && "${MAINT_REBOOT_ATTEMPTED:-false}" != true ]]; then
         MAINT_REBOOT_ATTEMPTED=true
         log "ÉCHEC de la maintenance (code ${rc}) — redémarrage machine maintenu." || true
-        maint_set_state "FAILED" || true
         notify "Maintenance en échec (code ${rc}) — redémarrage machine quand même." || true
         if sudo /sbin/reboot; then
             MAINT_REBOOT_ACCEPTED=true
             maint_claim_reboot || true
-            # Le démarrage de la machine relance le service : pas de reprise.
-            maint_disarm_recovery || true
             return "$rc"
         fi
         log "ERREUR: redémarrage machine refusé." || true
@@ -390,7 +356,6 @@ restart_server_on_failure() {
     fi
     [[ "$SERVER_STOPPED_BY_MAINTENANCE" == true ]] || require_offline=true
     log "ÉCHEC de la maintenance (code ${rc}) — vérification du redémarrage de secours." || true
-    maint_set_state "FAILED" || true
     maint_restart_recovery "Reprise après échec de la maintenance" \
         "Maintenance interrompue par une erreur" "$require_offline" || true
     return "$rc"
@@ -402,10 +367,6 @@ trap restart_server_on_failure EXIT
 maint_reboot_requested() {
     [[ "$NO_REBOOT" != true && "${REBOOT_ON_MAINTENANCE:-true}" == true ]]
 }
-
-# Délai de grâce et attente des verrous : partagés avec le garde budget
-# de pz-maintenance.service (lib/maintenance_reboot_guard.sh).
-source "${SCRIPT_DIR}/../lib/maintenance_grace.sh"
 
 # Délai de grâce écoulé, verrou toujours occupé : la maintenance n'a pas lieu,
 # la machine redémarre quand même. Cette fonction porte seule le traitement
@@ -506,40 +467,30 @@ main() {
     log "=== MAINTENANCE DEMARREE ==="
     [[ -x "${SCRIPT_DIR}/../core/pz.sh" ]] || die "pz.sh introuvable"
 
-    # Crash mid-maintenance précédent ? Rollback minimal (restart + message),
-    # puis reprise du parcours ci-dessous depuis INIT.
     maint_detect_interrupted || return 1
-    maint_set_state "INIT"
 
     # La purge des accès inactifs n'est plus déclenchée ici : elle est en
     # ExecStartPre de zomboid.service, donc rejouée à chaque démarrage (dont
     # celui qui suit cette maintenance), toujours monde fermé.
-    # Reprise armée AVANT le stop : le fichier existe dès que le serveur est
-    # arrêté, même si la phase suivante échoue. Le trap EXIT ci-dessus est déjà
-    # posé depuis le chargement du script.
-    maint_arm_recovery
-    maint_set_state "STOPPED"
+    # Fichier créé AVANT le stop : sans lui, une coupure laisserait le jeu arrêté
+    # sans que la maintenance suivante le sache. Pas de fichier, pas d'arrêt.
+    maint_progress_set STOP \
+        || die "Fichier « maintenance en cours » non créé : arrêt du jeu refusé."
     MAINT_STOP_ATTEMPTED=true
     stop_server
     maint_recovery_allowed true || die "Arrêt non prouvé — phases système et Steam refusées."
     SERVER_STOPPED_BY_MAINTENANCE=true
-    maint_set_state "SYSTEM"
+    maint_progress_set SYSTEM || true
     update_system
-    maint_set_state "STEAM"
+    maint_progress_set STEAM || true
     update_game_server
-    maint_set_state "MODS"
+    maint_progress_set MODS || true
     download_workshop_mods
-    maint_set_state "BACKUP"
+    maint_progress_set BACKUP || true
     sync_external
-    maint_set_state "SELF"
+    maint_progress_set SELF || true
     update_self
 
-    # Si l'ancien marqueur existe, le retirer ici (hors sandbox du jeu).
-    # Une installation déjà migrée n'en crée plus à cet emplacement.
-    if [[ -f "$LEGACY_SILENT_FLAG_FILE" ]]; then
-        rm -f -- "$LEGACY_SILENT_FLAG_FILE" ||
-            log "AVERTISSEMENT : ancien marqueur de maintenance non supprimé."
-    fi
     if [[ "$SILENT_MODE" == true ]]; then
         mkdir -p -- "${PZ_MANAGER_DIR}/logs"
         touch "$SILENT_FLAG_FILE"
@@ -555,8 +506,6 @@ main() {
         MAINT_REBOOT_ACCEPTED=true
         maint_claim_reboot || true
         SERVER_STOPPED_BY_MAINTENANCE=false
-        maint_set_state "DONE" || true
-        maint_disarm_recovery || true
     else
         log "Maintenance terminée, redémarrage du service..."
         local -a opts=()
@@ -565,10 +514,8 @@ main() {
         "${SCRIPT_DIR}/../core/pz.sh" start --reason "$MAINTENANCE_REASON" "${opts[@]}"
         if validate_final_start; then
             SERVER_STOPPED_BY_MAINTENANCE=false
-            maint_set_state "DONE"
-            maint_disarm_recovery
+            maint_progress_clear
         else
-            maint_set_state "FAILED"
             notify "Maintenance terminée mais validation finale en échec — intervention manuelle requise." || true
             return 1
         fi

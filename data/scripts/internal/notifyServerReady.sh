@@ -11,8 +11,6 @@ source_env
 # logs est explicitement autorisé par ReadWritePaths=zomboid.service, persistant
 # pendant les reboots machine et exclu du nettoyage de captureLogs.sh.
 readonly SILENT_FLAG="${PZ_MANAGER_DIR}/logs/.silent_next_start"
-readonly LEGACY_SILENT_FLAG="${PZ_MANAGER_DIR}/.silent_next_start"
-readonly LEGACY_CONSUMED_FLAG="${PZ_MANAGER_DIR}/logs/.legacy_silent_next_start_consumed"
 # Les démarrages moddés sains peuvent durer plus de 40 minutes.
 readonly READY_TIMEOUT="${PZ_NOTIFY_READY_TIMEOUT:-3600}"
 readonly POLL_INTERVAL="${PZ_NOTIFY_READY_POLL_INTERVAL:-5}"
@@ -105,13 +103,6 @@ if [[ -e "$INVOCATION_SILENT_FLAG" || -L "$INVOCATION_SILENT_FLAG" ]]; then
 fi
 if [[ -f "$SILENT_FLAG" ]]; then
     rm -f -- "$SILENT_FLAG"
-    if [[ -f "$LEGACY_SILENT_FLAG" ]]; then
-        : > "$LEGACY_CONSUMED_FLAG"
-    fi
-    quiet_current_boot=true
-elif [[ -f "$LEGACY_SILENT_FLAG" && ! -f "$LEGACY_CONSUMED_FLAG" ]]; then
-    : > "$LEGACY_CONSUMED_FLAG"
-    echo "[pz-ready] Ancien marqueur de maintenance consommé une fois (nettoyage hors sandbox requis)." >&2
     quiet_current_boot=true
 fi
 if $quiet_current_boot; then

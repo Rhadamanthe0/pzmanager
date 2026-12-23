@@ -46,9 +46,7 @@ command -v unzip &>/dev/null || die "unzip non installé (validation requise)."
 # C6 : verrou monde en lecture stable courte (réentrant : no-op si la
 # maintenance appelante le tient déjà). Sans lui, `latest` peut basculer
 # pendant le zip (backup horaire concurrent) et le ZIP mélange deux mondes.
-if declare -F acquire_world_lock >/dev/null 2>&1; then
-    acquire_world_lock --required || exit 1
-fi
+acquire_world_lock --required || exit 1
 
 readonly TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
 readonly ARCHIVE_NAME="${TIMESTAMP}-$$.zip"

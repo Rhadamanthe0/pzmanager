@@ -11,22 +11,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / 'data/scripts/lib'
 FUNCTIONS = {
-    'private_state_path': ('common.sh', 'marker'),
-    'world_lock_path': ('world_lock.sh', 'world.lock'),
-    'serverctl_lock_path': ('common.sh', 'serverctl.lock'),
+    'private_state_path': 'marker',
+    'world_lock_path': 'world.lock',
 }
 
 
 class PrivateCreationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.functions = {}
-        for name, (filename, _) in FUNCTIONS.items():
-            matches = re.findall(r'^' + re.escape(name) + r'\(\) \{\n.*?^\}',
-                                 (LIB / filename).read_text(), re.MULTILINE | re.DOTALL)
-            if len(matches) != 1:
-                raise AssertionError(f'Fonction unique introuvable : {name}')
-            cls.functions[name] = matches[0]
+        source = (LIB / 'world_lock.sh').read_text()
+        matches = re.findall(r'^private_state_path\(\) \{\n.*?^\}', source, re.MULTILINE | re.DOTALL)
+        wrappers = re.findall(r'^world_lock_path\(\) \{.*\}$', source, re.MULTILINE)
+        if len(matches) != 1 or len(wrappers) != 1:
+            raise AssertionError('Fonction unique introuvable')
+        cls.functions = {'private_state_path': matches[0],
+                         'world_lock_path': matches[0] + '\n' + wrappers[0]}
 
     def invoke(self, name, runtime, before=''):
         script = self.functions[name] + '\n' + before + '\n' + name
@@ -70,7 +69,7 @@ class PrivateCreationTests(unittest.TestCase):
                 runtime.chmod(0o777)
             elif scenario.startswith('state-'):
                 state.mkdir(mode=0o700)
-                target = state / FUNCTIONS[name][1]
+                target = state / FUNCTIONS[name]
                 kind = scenario.removeprefix('state-')
                 if kind == 'symlink':
                     target.symlink_to(sentinel)
@@ -84,7 +83,7 @@ class PrivateCreationTests(unittest.TestCase):
                              'chmod ne doit jamais suivre un lien concurrent')
             if scenario in {'normal', 'concurrent'}:
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, str(state / FUNCTIONS[name][1]) + '\n')
+                self.assertEqual(result.stdout, str(state / FUNCTIONS[name]) + '\n')
                 self.assertEqual(state.stat().st_mode & 0o777, 0o700)
             else:
                 self.assertNotEqual(result.returncode, 0, scenario)
@@ -182,7 +181,7 @@ class PrivateCreationTests(unittest.TestCase):
                 results = list(pool.map(lambda name: self.invoke(name, runtime), names))
             for name, result in zip(names, results):
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, str(runtime / 'pzmanager' / FUNCTIONS[name][1]) + '\n')
+                self.assertEqual(result.stdout, str(runtime / 'pzmanager' / FUNCTIONS[name]) + '\n')
             self.assertEqual((runtime / 'pzmanager').stat().st_mode & 0o777, 0o700)
 
 

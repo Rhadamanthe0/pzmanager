@@ -15,7 +15,8 @@ parse_env_declarative() {
     [[ -n "$env_file" ]] || return 1
     [[ -r "$env_file" ]] || return 1
 
-    local line key raw val first candidate literal
+    local line key raw val first candidate literal other
+    local -a other_accounts=()
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
             key="${BASH_REMATCH[2]}"
@@ -121,12 +122,15 @@ parse_env_declarative() {
             fi
 
             case "$key" in
-                PZ_USER|PZ_GAME_USER|PZ_MANAGER_USER)
-                    if [[ "$val" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
-                        export "$key=$val"
-                    elif [[ "$key" == PZ_USER ]]; then
-                        echo "Identité déclarative non résolue : PZ_USER." >&2; return 1
-                    fi
+                PZ_USER)
+                    [[ "$val" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || {
+                        echo "Identité déclarative non résolue : PZ_USER." >&2; return 1;
+                    }
+                    export "PZ_USER=$val"
+                    ;;
+                PZ_GAME_USER|PZ_MANAGER_USER)
+                    # Anciennes clés : comparées à PZ_USER après la lecture.
+                    other_accounts+=("$val")
                     ;;
                 JAVA_PATH|STEAMCMD_PATH)
                     if [[ "$val" == /* ]] \
@@ -187,5 +191,14 @@ parse_env_declarative() {
             esac
         fi
     done < "$env_file"
+    # Un seul compte (référentiel §3) : même règle que check_identity de
+    # shared_memory_budget.py, qui couvre les scripts du manager.
+    for other in "${other_accounts[@]}"; do
+        case "$other" in
+            "${PZ_USER:-pzuser}"|'${PZ_USER}'|'$PZ_USER') ;;
+            *) echo "Le .env désigne deux comptes différents (PZ_USER, PZ_GAME_USER, PZ_MANAGER_USER) : refusé, aucune donnée modifiée." >&2
+               return 1 ;;
+        esac
+    done
     return 0
 }

@@ -288,7 +288,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
 
     def test_decimal_state_and_private_permissions(self):
         state = self.state_dir / 'stallwatch.state'
-        state.write_text('123 42 1999 08\n')
+        state.write_text('123 42 1999 08 - 0 0\n')
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(state.read_text(), '123 42 2000 9 - 0 0\n')
@@ -299,7 +299,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
     def test_startup_frame_zero_never_counts_as_a_stall(self):
         self.env['TEST_FRAME'] = '0'
         state = self.state_dir / 'stallwatch.state'
-        state.write_text('123 0 1999 99\n')
+        state.write_text('123 0 1999 99 - 0 0\n')
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(state.read_text(), '123 0 2000 0 - 0 0\n')

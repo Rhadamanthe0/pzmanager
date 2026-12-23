@@ -68,6 +68,7 @@ mkdir -p "$FIXTURE/project/data/scripts/core" "$FIXTURE/project/data/scripts/lib
 cp "$ROOT/data/scripts/lib/common.sh" "$FIXTURE/project/data/scripts/lib/"
 cp "$ROOT/data/scripts/lib/run_in_pz_slice.sh" "$FIXTURE/project/data/scripts/lib/"
 cp "$ROOT/data/scripts/lib/systemd_scope.sh" "$FIXTURE/project/data/scripts/lib/"
+cp "$ROOT/data/scripts/lib/world_lock.sh" "$ROOT/data/scripts/lib/server_state.sh" "$FIXTURE/project/data/scripts/lib/"
 cat > "$FIXTURE/project/data/scripts/core/probe.sh" <<'PROBE'
 #!/usr/bin/env bash
 set -euo pipefail

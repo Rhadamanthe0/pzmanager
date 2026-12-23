@@ -433,18 +433,12 @@ purge_whitelist() {
 # ATTACH paramétré et un COMMIT commun avec journaux rollback durables.
 wl_acquire_write_locks_or_die() {
     # Ordre global WORLD -> SERVERCTL (cf. lib/world_lock.sh) : jamais l'inverse.
-    if declare -F acquire_world_lock >/dev/null 2>&1; then
-        acquire_world_lock --required || die "Une opération monde est déjà en cours. Attends qu'elle se termine."
-    fi
+    acquire_world_lock --required || die "Une opération monde est déjà en cours. Attends qu'elle se termine."
     python3 "${SCRIPT_DIR}/../lib/world_transaction.py" check --world "$PZ_SOURCE_DIR" || exit 1
     acquire_serverctl_lock_or_die "$@"
 }
 wl_assert_stopped_or_die() {
-    if declare -F assert_server_stopped_proven >/dev/null 2>&1; then
-        assert_server_stopped_proven "$1"
-    else
-        require_server_stopped "$1"
-    fi
+    assert_server_stopped_proven "$1"
 }
 # Lecture fail-closed : toute erreur SQLite MEURT au lieu de se lire comme 0
 # ou vide (l'ancien `2>/dev/null || echo 0` transformait une base verrouillée

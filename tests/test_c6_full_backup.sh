@@ -213,7 +213,7 @@ fresh_case() {
     mkdir -p "$BKP/snap2/Saves"
     echo "other" > "$BKP/snap2/Saves/other.bin"
     export PZ_HOME="$home" PZ_MANAGER_DIR="$mgr" PZ_DATA_DIR="$datadir" \
-        PZ_SCRIPTS_DIR="$scripts" PZ_MANAGER_HOME="$home" PZ_GAME_HOME="$home"
+        PZ_SCRIPTS_DIR="$scripts"
     export WHITELIST_LEDGER="${datadir}/whitelistLedger.csv"
     echo "u;1;2026-01-01 00:00:00" > "$WHITELIST_LEDGER"
     export BACKUP_DIR="$BKP" BACKUP_LATEST_LINK="$BKP/latest" SYNC_BACKUPS_DIR="$SYNC"

@@ -115,18 +115,15 @@ mv() {
         self.assertNotIn('success', trace)
 
     def test_sudoers_failures_stop_and_preserve_previous_file(self):
-        for source in ('setupSystem.sh', 'configurationInitiale.sh'):
-            for failure in ('missing', 'visudo', 'publish', 'permission'):
-                with self.subTest(source=source, failure=failure):
-                    self.sudoers(source, failure)
+        for failure in ('missing', 'visudo', 'publish', 'permission'):
+            with self.subTest(failure=failure):
+                self.sudoers(failure)
 
     def test_sudoers_success_publishes_template(self):
-        for source in ('setupSystem.sh', 'configurationInitiale.sh'):
-            with self.subTest(source=source):
-                self.sudoers(source, 'none')
+        self.sudoers('none')
 
-    def sudoers(self, source, failure):
-        base = self.base / (source + '-' + failure)
+    def sudoers(self, failure):
+        base = self.base / failure
         scripts = base / 'data/scripts/install'
         templates = base / 'data/setupTemplates'
         scripts.mkdir(parents=True)
@@ -136,7 +133,7 @@ mv() {
         destination = base / 'sudoers'
         destination.write_text('previous\n')
         original = destination.stat()
-        definition = function(ROOT / 'data/scripts/install' / source, 'install_sudoers')
+        definition = function(ROOT / 'data/scripts/lib/install_common.sh', 'install_sudoers')
         # Only the fixed system destination is remapped; the function is otherwise exact.
         definition = definition.replace('local dest="/etc/sudoers.d/${PZ_USER}"',
                                         'local dest="$PZ_SUDOERS_DEST"')

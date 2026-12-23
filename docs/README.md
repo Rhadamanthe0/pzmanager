@@ -10,10 +10,6 @@ which one is stale.
 [AGENTS.md](../AGENTS.md) holds instructions for agents. Keep operator
 documentation in this directory.
 
-Run `data/scripts/internal/checkDocsDuplication.sh` after editing documentation.
-It checks overlap between documents and also checks a legacy `CLAUDE.md` if one
-is present.
-
 ## Who owns what
 
 | Document | Owns |

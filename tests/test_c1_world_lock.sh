@@ -173,7 +173,7 @@ grep -q 'server_is_active_strict' "${ROOT}/data/scripts/lib/common.sh" \
     || ko "common.sh : server_is_active_strict absent"
 grep -q 'world_lock.sh' "${ROOT}/data/scripts/lib/common.sh" \
     && grep -q 'server_state.sh' "${ROOT}/data/scripts/lib/common.sh" \
-    && ok "common.sh source les deux libs (optionnel)" \
+    && ok "common.sh source les deux libs" \
     || ko "common.sh : sourcing des libs absent"
 
 # --- (1) start pendant maintenance exclu -----------------------------------------
@@ -299,19 +299,6 @@ export MOCK_SYSTEMCTL_MODE=weird
 ( require_server_stopped "TestC1" ) 2>/dev/null \
     && ko "require a PASSÉ sur état unknown" \
     || ok "require refuse sur état unknown"
-
-# Dégradation sans lib server_state (inspection directe du exit code) :
-unset -f server_state
-export MOCK_SYSTEMCTL_MODE=error
-( require_server_stopped "TestC1" ) 2>/dev/null \
-    && ko "require (dégradé) a PASSÉ sur bus en erreur" \
-    || ok "require (dégradé, sans lib) refuse sur bus en erreur"
-export MOCK_SYSTEMCTL_MODE=inactive
-( require_server_stopped "TestC1" ) 2>/dev/null \
-    && ok "require (dégradé) passe sur exit 3 (arrêté)" \
-    || ko "require (dégradé) a refusé sur exit 3"
-# shellcheck disable=SC1090
-source "${LIB_DIR}/server_state.sh"
 
 # --- (5) PrivateTmp : chemin sous XDG_RUNTIME_DIR -------------------------------------
 echo "== (5) chemin du verrou =="
