@@ -8,21 +8,12 @@
 # indolore (seule cette ligne dépend de la profondeur).
 PZ_MANAGER_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-# C1 (verrou global + état serveur) : protocole unique partagé par toutes les
-# opérations qui touchent au monde (world_lock.sh) et état prouvé fail-closed
-# (server_state.sh). Sourcing OPTIONNEL : si les libs sont absentes, les
-# gardes ci-dessous dégradent vers l'inspection directe de systemctl (toujours
-# fail-closed sur erreur). Les verrous MAINTENANCE/SERVERCTL historiques sont
-# CONSERVÉS : pour les opérations destructrices, le verrou monde les ENGLOBE
-# (ordre d'acquisition global : WORLD -> SERVERCTL -> verrou spécifique).
-_PZ_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Forme `if` explicite : lib absente = on saute (sourcing optionnel, les
-# gardes ci-dessous dégradent vers l'inspection directe de systemctl, toujours
-# fail-closed). En revanche une lib PRÉSENTE mais en erreur de lecture fait
-# sortir le script aussitôt (fail-closed : pas de garde silencieuse).
-if [[ -f "${_PZ_LIB_DIR}/world_lock.sh" ]]; then source "${_PZ_LIB_DIR}/world_lock.sh"; fi
-if [[ -f "${_PZ_LIB_DIR}/server_state.sh" ]]; then source "${_PZ_LIB_DIR}/server_state.sh"; fi
-unset _PZ_LIB_DIR
+# C1 : verrou global partagé par toutes les opérations qui touchent au monde
+# (world_lock.sh) et état du serveur prouvé, fail-closed (server_state.sh).
+# Les deux bibliothèques sont obligatoires. Ordre d'acquisition global :
+# WORLD -> SERVERCTL -> verrou spécifique.
+source "${PZ_MANAGER_ROOT}/data/scripts/lib/world_lock.sh"
+source "${PZ_MANAGER_ROOT}/data/scripts/lib/server_state.sh"
 
 # Charge .env avec création automatique depuis .env.example
 # Usage: source_env [--read-only|--stop] [racine] (défaut : PZ_MANAGER_ROOT)
@@ -374,22 +365,14 @@ server_is_active() {
 # assert_server_stopped_proven dans lib/server_state.sh).
 # `activating`/`deactivating` valent « actif » (démarrage/arrêt en cours).
 server_is_active_strict() {
-    if declare -F server_state >/dev/null 2>&1; then
-        local st
-        st="$(server_state)"
-        case "$st" in
-            active|activating|deactivating) return 0 ;;
-            inactive) return 1 ;;
-            *) die "État serveur indéterminé ('${st}') : refus par sécurité (fail-closed).
+    local st
+    st="$(server_state)"
+    case "$st" in
+        active|activating|deactivating) return 0 ;;
+        inactive) return 1 ;;
+        *) die "État serveur indéterminé ('${st}') : refus par sécurité (fail-closed).
 Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie." ;;
-        esac
-    else
-        local rc=0
-        systemctl --user is-active --quiet "${PZ_SERVICE_NAME}" 2>/dev/null || rc=$?
-        if (( rc == 0 )); then return 0; fi
-        if (( rc == 3 || rc == 4 )); then return 1; fi
-        die "État serveur indéterminé (systemctl is-active exit=${rc}) : refus par sécurité (fail-closed)."
-    fi
+    esac
 }
 
 # Refuse d'aller plus loin si le serveur tourne. Toute écriture directe dans le
@@ -408,36 +391,21 @@ Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessai
 # sinon à couper le serveur juste pour savoir ce que la commande aurait fait.
 require_server_stopped() {
     local context="${1:-Maintenance}"
-    if declare -F server_state >/dev/null 2>&1; then
-        local st
-        st="$(server_state)"
-        case "$st" in
-            inactive|activating|deactivating|failed)
-                return 0
-                ;;
-            active)
-                die "Le serveur est actif : cette opération écrit dans le monde et doit se faire SERVEUR ARRÊTÉ.
-Arrête-le d'abord :  pzm server stop 2m --reason \"${context}\""
-                ;;
-            *)
-                die "État serveur indéterminé ('${st}') : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed).
-Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie."
-                ;;
-        esac
-    else
-        # Dégradation sans lib/server_state.sh : distingue l'erreur (exit autre
-        # que 0/3/4 = bus ou systemctl en panne) de l'arrêt (3/4).
-        local rc=0
-        systemctl --user is-active --quiet "${PZ_SERVICE_NAME}" 2>/dev/null || rc=$?
-        if (( rc == 0 )); then
+    local st
+    st="$(server_state)"
+    case "$st" in
+        inactive|activating|deactivating|failed)
+            return 0
+            ;;
+        active)
             die "Le serveur est actif : cette opération écrit dans le monde et doit se faire SERVEUR ARRÊTÉ.
 Arrête-le d'abord :  pzm server stop 2m --reason \"${context}\""
-        fi
-        if (( rc == 3 || rc == 4 )); then
-            return 0
-        fi
-        die "État serveur indéterminé (systemctl is-active exit=${rc}) : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed)."
-    fi
+            ;;
+        *)
+            die "État serveur indéterminé ('${st}') : ${context} refuse de s'exécuter sans preuve d'arrêt (fail-closed).
+Vérifie l'unité ${PZ_SERVICE_NAME} (bus user : systemctl --user) puis réessaie."
+            ;;
+    esac
 }
 
 # Refus « serveur actif », à émettre APRÈS avoir affiché l'aperçu.

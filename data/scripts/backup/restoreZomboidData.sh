@@ -155,11 +155,7 @@ prepare_previous_dir() {
     # garde, pas celui-ci, qui est pourtant le plus destructeur.
     # C1 : arrêt PROUVÉ (inactive seule ; failed/unknown/error -> refus
     # fail-closed — un bus systemd en panne n'est plus un « serveur arrêté »).
-    if declare -F assert_server_stopped_proven >/dev/null 2>&1; then
-        assert_server_stopped_proven "Restauration d'une sauvegarde"
-    else
-        require_server_stopped "Restauration d'une sauvegarde"
-    fi
+    assert_server_stopped_proven "Restauration d'une sauvegarde"
 
     # C7 : appelé seulement APRÈS staging validé (voir main). Destination
     # unique sous PZ_HOME (même FS : les mv sont des renommages).

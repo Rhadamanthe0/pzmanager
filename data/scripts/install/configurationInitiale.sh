@@ -49,6 +49,7 @@ if [[ "${EUID:-0}" -eq 0 ]]; then
     unset _trusted
 fi
 source "${SCRIPT_DIR}/../lib/common.sh"
+source "${SCRIPT_DIR}/../lib/install_common.sh"
 # common déduit la racine du CODE ; ce helper administre une installation
 # distincte, explicitement désignée (jamais déduite de /usr/local).
 if [[ -n "$INSTALL_MANAGER_ROOT" ]]; then
@@ -94,10 +95,8 @@ load_root_env_declarative() {
     local lib1="${SCRIPT_DIR}/../lib/env_parse.sh"
     # shellcheck disable=SC1090
     . "$lib1"
-    if declare -F parse_env_declarative >/dev/null 2>&1; then
-        if [[ -f "$env_file" ]]; then
-            parse_env_declarative "$env_file" || die "Profil déclaratif invalide : restauration/installation refusée."
-        fi
+    if [[ -f "$env_file" ]]; then
+        parse_env_declarative "$env_file" || die "Profil déclaratif invalide : restauration/installation refusée."
     fi
     if [[ -n "$INSTALL_MANAGER_ROOT" ]]; then
         [[ "${PZ_USER:-$manager_name}" == "$manager_name" && "${PZ_HOME:-$manager_home}" == "$manager_home" ]] \
@@ -181,12 +180,6 @@ readonly AUTOMATION_TIMERS=(
     pz-heapcheck.timer
     pz-stallwatch.timer
 )
-
-# Après le premier changement d'UID, exécuter directement : sudo fermerait
-# les descripteurs WORLD/SERVERCTL hérités par les helpers et leurs descendants.
-as_manager() {
-    if [[ "$(id -un)" == "$PZ_USER" ]]; then "$@"; else sudo -u "$PZ_USER" "$@"; fi
-}
 
 # Le service tourne en --user : sans session ouverte, XDG_RUNTIME_DIR n'existe
 # pas et systemctl --user échoue. Renvoie le chemin sur stdout.
@@ -294,38 +287,6 @@ refuse_sudoers_from_backup() {
 
     if [[ -d "$backup_path/etc/sudoers.d" ]] || [[ -f "$backup_path$PZ_HOME/sudoers-${PZ_USER}" ]]; then
         echo "sudoers non restauré, régénéré depuis le template (install_sudoers)." >&2
-    fi
-}
-
-# C16 : régénération du sudoers depuis le template (reprise d'install_sudoers
-# de setupSystem.sh, qui reste la référence à l'installation). Dest
-# surchargeable (PZ_SUDOERS_DEST) pour les tests.
-install_sudoers() {
-    local templates_dir="${SCRIPT_DIR}/../../setupTemplates"
-    local template="${templates_dir}/pzuser-sudoers"
-    local dest="${PZ_SUDOERS_DEST:-/etc/sudoers.d/${PZ_USER}}"
-
-    if [[ ! -f "$template" ]]; then
-        echo "[ERROR] Template sudoers introuvable: $template" >&2
-        return 1
-    fi
-
-    # Temporaire privé sur le même FS : validation et permissions précèdent la
-    # publication atomique, sans altérer le sudoers précédent en cas d'échec.
-    local staged
-    staged="$(mktemp "$(dirname "$dest")/.${PZ_USER}-sudoers.XXXXXX")" || return 1
-    # shellcheck disable=SC2064
-    trap "rm -f '${staged}'" RETURN
-    sed -e "s|__PZ_USER__|${PZ_USER}|g" -e "s|__PZ_HOME__|${PZ_HOME}|g" "$template" > "$staged" || return 1
-
-    if visudo -cf "$staged"; then
-        chown root:root -- "$staged" || return 1
-        chmod 440 -- "$staged" || return 1
-        mv -fT -- "$staged" "$dest" || return 1
-        echo "[INFO] Sudoers installé: $dest"
-    else
-        echo "[ERROR] Fichier sudoers invalide, installation annulée" >&2
-        return 1
     fi
 }
 

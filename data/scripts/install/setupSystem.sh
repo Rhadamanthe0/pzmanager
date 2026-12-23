@@ -29,6 +29,7 @@ if [[ "${EUID:-0}" -eq 0 ]]; then
         || { echo "[ERROR] Helpers root modifiables par un tiers." >&2; exit 1; }
     unset _trusted
 fi
+source "${SCRIPT_DIR}/../lib/install_common.sh"
 SETUP_MANAGER_ROOT=""
 SETUP_SUDOERS_ONLY=""
 if [[ "${1:-}" == --sudoers-only ]]; then
@@ -96,12 +97,6 @@ create_user() {
     echo "[INFO] Utilisateur $target_user créé"
 }
 
-# Toute écriture du home s'effectue avec les droits du manager : même un
-# remplacement concurrent par un lien ne donne aucun droit sur une cible root.
-as_manager() {
-    if [[ "$(id -un)" == "$PZ_USER" ]]; then "$@"; else sudo -u "$PZ_USER" "$@"; fi
-}
-
 harden_manager_secrets() {
     local mgr_home="${PZ_MANAGER_HOME:-$PZ_HOME}" secrets_file="$ENV_FILE"
     local ssh_dir="${mgr_home}/.ssh"
@@ -137,31 +132,9 @@ install_packages() {
     DEBIAN_FRONTEND=noninteractive apt-get install -yqq "${to_install[@]}"
 }
 
-# Lit les numéros de port du .env SANS l'exécuter.
-#
-# Ce script tourne en ROOT, alors que le .env appartient à l'utilisateur du
-# serveur (non privilégié) et est écrit par lui. L'ancienne forme
-# `eval "$(grep ... "$env_file")"` donnait donc à quiconque peut écrire dans ce
-# fichier une exécution de code arbitraire en root — il suffisait d'y glisser
-# `export PZ_PORT_GAME=1; <commande>` et d'attendre le prochain
-# `pzm install system`. On extrait maintenant la valeur par une expression
-# régulière et on n'accepte QUE des entiers : un contenu inattendu est ignoré et
-# le défaut s'applique, plutôt que d'être exécuté.
-read_ports_from_env() {
-    local env_file="$1" key value
-    for key in PZ_PORT_GAME PZ_PORT_GAME2 PZ_PROMETHEUS_PORT; do
-        value="$(sed -n -E "s/^[[:space:]]*export[[:space:]]+${key}=[\"']?([0-9]+)[\"']?.*/\\1/p" \
-                 "$env_file" | tail -1)"
-        # Port TCP/UDP valide uniquement ; sinon on garde le défaut du script.
-        if [[ "$value" =~ ^[0-9]+$ ]] && (( value > 0 && value < 65536 )); then
-            printf -v "$key" '%s' "$value"
-        fi
-    done
-}
-
 # Charge les ports depuis le .env SANS jamais l'executer : parsing declaratif
-# via lib/env_parse.sh. Fallback sur read_ports_from_env si le helper est
-# absent (compat ascendante).
+# via lib/env_parse.sh. Ce script tourne en ROOT alors que le .env appartient au
+# manager : l'exécuter donnerait à ce compte une exécution de code en root.
 load_ports_from_env() {
     local env_file="$1"
     local lib1="${SCRIPT_DIR}/../lib/env_parse.sh"
@@ -173,13 +146,9 @@ load_ports_from_env() {
         [[ -z "$declared_user" || "$declared_user" == "$PZ_USER" ]] \
             || { echo "[ERROR] Identité .env incompatible avec le propriétaire manager." >&2; exit 1; }
     fi
-    if declare -F parse_env_declarative >/dev/null 2>&1; then
-        # L'identité et le home sont les arguments administrateur readonly,
-        # jamais des affectations venant du fichier manager.
-        parse_env_declarative <(grep -E '^[[:space:]]*(export[[:space:]]+)?(PZ_PORT_GAME|PZ_PORT_GAME2|PZ_PROMETHEUS_PORT|PZ_GAME_USER|PZ_MANAGER_USER)=' "$env_file")
-    else
-        read_ports_from_env "$env_file"
-    fi
+    # L'identité et le home sont les arguments administrateur readonly,
+    # jamais des affectations venant du fichier manager.
+    parse_env_declarative <(grep -E '^[[:space:]]*(export[[:space:]]+)?(PZ_PORT_GAME|PZ_PORT_GAME2|PZ_PROMETHEUS_PORT|PZ_GAME_USER|PZ_MANAGER_USER)=' "$env_file")
 }
 
 # Exécute ufw, sauf en DRY-RUN (PZ_UFW_DRY_RUN=1, tests) où la commande est
@@ -356,36 +325,6 @@ configure_path() {
         | as_manager tee -a -- "$bashrc" >/dev/null
 
     echo "[INFO] PATH configuré pour inclure pzmanager"
-}
-
-install_sudoers() {
-    # SCRIPT_DIR = data/scripts/install -> les templates sont sous data/setupTemplates
-    local templates_dir="${SCRIPT_DIR}/../../setupTemplates"
-    local template="${templates_dir}/pzuser-sudoers"
-    local dest="${PZ_SUDOERS_DEST:-/etc/sudoers.d/${PZ_USER}}"
-
-    if [[ ! -f "$template" ]]; then
-        echo "[ERROR] Template sudoers introuvable: $template" >&2
-        return 1
-    fi
-
-    # Temporaire privé sur le même FS : validation et permissions précèdent la
-    # publication atomique, sans altérer le sudoers précédent en cas d'échec.
-    local staged
-    staged="$(mktemp "$(dirname "$dest")/.${PZ_USER}-sudoers.XXXXXX")" || return 1
-    # shellcheck disable=SC2064
-    trap "rm -f '${staged}'" RETURN
-    sed -e "s|__PZ_USER__|${PZ_USER}|g" -e "s|__PZ_HOME__|${PZ_HOME}|g" "$template" > "$staged" || return 1
-
-    if visudo -cf "$staged"; then
-        chown root:root -- "$staged" || return 1
-        chmod 440 -- "$staged" || return 1
-        mv -fT -- "$staged" "$dest" || return 1
-        echo "[INFO] Sudoers installé: $dest"
-    else
-        echo "[ERROR] Fichier sudoers invalide, installation annulée" >&2
-        return 1
-    fi
 }
 
 main() {

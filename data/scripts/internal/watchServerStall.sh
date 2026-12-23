@@ -300,12 +300,10 @@ fi
 # le seuil pour le prochain relevé : sinon strikes > STALL_SAMPLES empêchait
 # toute nouvelle tentative après la libération. Ne pas capturer inutilement
 # avant ce refus ; le mode diagnostic seul reste utilisable sans WORLD.
-if [[ "${STALL_AUTO_RESTART:-1}" == 1 ]] && declare -F acquire_world_lock >/dev/null 2>&1; then
-    if ! acquire_world_lock --try; then
-        log "stallwatch: verrou monde occupé — diagnostic et SIGKILL différés."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
+if [[ "${STALL_AUTO_RESTART:-1}" == 1 ]] && ! acquire_world_lock --try; then
+    log "stallwatch: verrou monde occupé — diagnostic et SIGKILL différés."
+    write_state "$pid" "$frame" "$stamp" 0
+    exit 0
 fi
 # Le FD reste hérité par le restart enfant ; l'identité sera revérifiée après
 # les captures et juste avant SIGKILL pour ne jamais tuer un nouveau boot.
