@@ -405,7 +405,7 @@ PYEOF
 }
 
 # Refuse liens, fichiers spéciaux et modes setuid/setgid dans un arbre
-# extrait (config/ ET zomboid/, ancien format inclus), avant toute copie
+# extrait (config/ ET zomboid/), avant toute copie
 # privilégiée. Racine absente = rien à contrôler.
 refuse_irregular_restore_tree() {
     local root="${1:-}"
@@ -526,39 +526,6 @@ prepare_restore_units() {
     fi
 }
 
-prepare_restore_game_source() {
-    # $1 = racine de config du backup ; $2 (optionnel) = dossier des données de jeu
-    # déjà extraites (nouveau format ZIP : zomboid/ = Saves/db/Server/Lua). Si $2 est
-    # vide, on retombe sur l'ancien format (zip interne Zomboid_Latest_Full.zip).
-    local cfg_root="$1" game_root="${2:-}"
-    local src=""
-
-    if [[ -n "$game_root" && -d "$game_root" ]]; then
-        src="$game_root"
-    else
-        local zip_file="$cfg_root$PZ_HOME/Zomboid_Latest_Full.zip"
-        [[ -f "$zip_file" ]] || return 0
-        # L'ancien ZIP est lui aussi extrait uniquement en staging privé.
-        src="$(mktemp -d "$cfg_root/.legacy-world-XXXXXXXX")" || die "Staging de l'ancien ZIP impossible."
-        python3 - "$zip_file" "$src" <<'PYZIP' || die "Ancienne archive invalide."
-import pathlib, stat, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive:
-    for entry in archive.infolist():
-        path = pathlib.PurePosixPath(entry.filename)
-        mode = entry.external_attr >> 16
-        if (path.is_absolute() or '..' in path.parts or '\\' in entry.filename
-                or not path.parts or path.parts[0] != 'latest'
-                or stat.S_ISLNK(mode) or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))):
-            raise ValueError('Chemin ancien ZIP refusé: ' + entry.filename)
-    archive.extractall(sys.argv[2])
-PYZIP
-        src="$src/latest"
-    fi
-
-    [[ -n "$src" && -d "$src" ]] || return 0
-    printf '%s\n' "$src"
-}
-
 restore_zomboid_data() {
     local src="${2:-}"
     [[ -n "$src" && -d "$src" ]] || return 0
@@ -612,7 +579,7 @@ restore_backup() {
     local cfg_root game_root="" tmp_extract=""
 
     if [[ -f "$backup_path" && "$backup_path" == *.zip ]]; then
-        # Nouveau format : UN seul ZIP (config/ + zomboid/). L'original est
+        # Une sauvegarde est UN seul ZIP (config/ + zomboid/). L'original est
         # d'abord copié (O_NOFOLLOW, fichier régulier seul) dans le staging
         # privé root créé ci-dessous : validation et extraction ne lisent
         # que cette copie. Un remplacement de l'original entre les deux,
@@ -629,16 +596,6 @@ restore_backup() {
         unzip -o -q "$tmp_extract/.archive.zip" -d "$tmp_extract" || die "Extraction de restauration impossible."
         cfg_root="$tmp_extract/config"
         [[ -d "$tmp_extract/zomboid" ]] && game_root="$tmp_extract/zomboid"
-    elif [[ -d "$backup_path" ]]; then
-        # Ancien format : dossier fullBackups/<ts>/ (config en vrac + zip interne).
-        # Même discipline : refus du lien à la source, copie complète dans le
-        # staging privé root, et seul ce staging est contrôlé puis utilisé.
-        [[ ! -L "$backup_path" ]] \
-            || die "Dossier de restauration symbolique refusé : rien n'est restauré."
-        tmp_extract="$(mktemp -d /tmp/pzmanager-restore-XXXXXXXX)" || die "Staging de restauration impossible."
-        trap 'rm -rf -- "${tmp_extract:-}" 2>/dev/null || true' RETURN EXIT
-        cp -a -- "$backup_path/." "$tmp_extract/" || die "Copie de restauration impossible."
-        cfg_root="$tmp_extract"
     else
         echo "Usage: $0 restore ${SYNC_BACKUPS_DIR}/YYYY-MM-DD_HH-MM-SS-<pid>.zip [--force] [--restore-ssh]"
         echo -e "\nSauvegardes disponibles :"
@@ -654,11 +611,6 @@ restore_backup() {
     if [[ "$RESTORE_SSH" == true && -d "$cfg_root$PZ_HOME/.ssh" ]]; then
         validate_ssh_tree "$cfg_root$PZ_HOME/.ssh"
     fi
-    game_root="$(prepare_restore_game_source "$cfg_root" "$game_root")" \
-        || die "Source de restauration refusée avant préparation des unités."
-    # L'extraction de l'ancien ZIP interne ajoute un arbre : même contrôle
-    # sur la source du jeu avant sa copie privilégiée.
-    refuse_irregular_restore_tree "$game_root"
     prepare_restore_units || die "Préflight restauration refusé avant mutation du monde."
     # Le métier doit réussir avant tout remplacement de code/configuration.
     # Frontière de confiance : root ne fait que valider, extraire et copier

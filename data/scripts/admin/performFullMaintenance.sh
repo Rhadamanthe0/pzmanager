@@ -14,7 +14,6 @@ source_env
 # Même emplacement persistant et inscriptible que notifyServerReady.sh :
 # la racine pzmanager n'est pas modifiable depuis zomboid.service durci.
 readonly SILENT_FLAG_FILE="${PZ_MANAGER_DIR}/logs/.silent_next_start"
-readonly LEGACY_SILENT_FLAG_FILE="${PZ_MANAGER_DIR}/.silent_next_start"
 
 # Délai de grâce, attente des verrous et fichier « maintenance en cours » :
 # partagés avec le garde de pz-maintenance.service
@@ -492,12 +491,6 @@ main() {
     maint_progress_set SELF || true
     update_self
 
-    # Si l'ancien marqueur existe, le retirer ici (hors sandbox du jeu).
-    # Une installation déjà migrée n'en crée plus à cet emplacement.
-    if [[ -f "$LEGACY_SILENT_FLAG_FILE" ]]; then
-        rm -f -- "$LEGACY_SILENT_FLAG_FILE" ||
-            log "AVERTISSEMENT : ancien marqueur de maintenance non supprimé."
-    fi
     if [[ "$SILENT_MODE" == true ]]; then
         mkdir -p -- "${PZ_MANAGER_DIR}/logs"
         touch "$SILENT_FLAG_FILE"

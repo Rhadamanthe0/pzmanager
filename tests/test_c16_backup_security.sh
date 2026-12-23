@@ -617,31 +617,6 @@ else
     ko "W1 archive symbolique : refus sans preuve"; cat "${SANDBOX}/r-out.log"
 fi
 
-# W1 ancien format : dossier symbolique refuse avant copie.
-reset_restore_env
-legacy_real="${SANDBOX}/legacy-real"
-mkdir -p "$legacy_real$PZ_HOME"
-LEGACY="$legacy_real" PHOME="$PZ_HOME" python3 - <<'PYLEGACY'
-import os, sqlite3, zipfile
-from pathlib import Path
-root = Path(os.environ['LEGACY'] + os.environ['PHOME'])
-connection = sqlite3.connect(':memory:')
-connection.execute('CREATE TABLE whitelist (username TEXT)')
-with zipfile.ZipFile(root / 'Zomboid_Latest_Full.zip', 'w') as z:
-    z.writestr('latest/Saves/Multiplayer/world/player.bin', 'old-format\n')
-    z.writestr('latest/db/servertest.db', connection.serialize())
-    z.writestr('latest/Server/servertest.ini', 'ini\n')
-PYLEGACY
-ln -s "$legacy_real" "${SANDBOX}/legacy-link"
-if run_restore "${SANDBOX}/legacy-link" --force; then
-    ko "W1 dossier symbolique (ancien format) : restaure a tort"
-elif grep -q 'symbolique refusé' "${SANDBOX}/r-out.log" && [[ ! -e "$R_WORLD/Saves" ]]; then
-    ok "W1 dossier symbolique (ancien format) : refuse, aucun monde restaure"
-else
-    ko "W1 dossier symbolique : refus sans preuve"; cat "${SANDBOX}/r-out.log"
-fi
-rm -rf "$legacy_real" "${SANDBOX}/legacy-link"
-
 # W2 : symlink dans zomboid/ refuse ; scan direct de tout l'arbre extrait.
 reset_restore_env
 A_SYMLINK="${SANDBOX}/a-zomboid-link.zip"
@@ -963,42 +938,19 @@ else
 fi
 unset MOCK_FRESH_RESTORE
 
-# Ancien dossier et son ZIP interne : le même métier transactionnel s'applique.
+# Un dossier n'est pas une sauvegarde : refus avant toute écriture.
 reset_restore_env
-legacy="${SANDBOX}/legacy"
-mkdir -p "$legacy$PZ_HOME"
-LEGACY="$legacy" PHOME="$PZ_HOME" python3 - <<'PYLEGACY'
-import os, zipfile
-from pathlib import Path
-root=Path(os.environ['LEGACY'] + os.environ['PHOME'])
-with zipfile.ZipFile(root/'Zomboid_Latest_Full.zip', 'w') as z:
-    z.writestr('latest/Saves/Multiplayer/old/player.bin', 'old-format')
-    z.writestr('latest/Server/servertest.ini', 'ini')
-PYLEGACY
-if run_restore "$legacy"; then
-    [[ "$(cat "$R_WORLD/Saves/Multiplayer/old/player.bin")" == old-format ]] \
-        && ok "ancien dossier+ZIP : monde restauré" || ko "ancien dossier+ZIP : monde absent"
+mkdir -p "${SANDBOX}/folder/zomboid/Saves/Multiplayer/world"
+printf 'world\n' > "${SANDBOX}/folder/zomboid/Saves/Multiplayer/world/player.bin"
+calls_before="$(cat "$MOCK_DIR/calls.log" 2>/dev/null | wc -l)"
+if run_restore "${SANDBOX}/folder" --force; then
+    ko "dossier : restauré à tort"
+elif grep -q '^Usage: ' "${SANDBOX}/r-out.log" && [[ ! -e "$R_WORLD/Saves" \
+    && "$(cat "$MOCK_DIR/calls.log" 2>/dev/null | wc -l)" == "$calls_before" ]]; then
+    ok "dossier : refusé avant toute écriture"
 else
-    ko "ancien dossier+ZIP : restauration refusée"; cat "${SANDBOX}/r-out.log"
+    ko "dossier : refus non prouvé"; cat "${SANDBOX}/r-out.log"
 fi
-LEGACY="$legacy" PHOME="$PZ_HOME" python3 - <<'PYLEGACY'
-import os, zipfile
-from pathlib import Path
-root=Path(os.environ['LEGACY'] + os.environ['PHOME'])
-with zipfile.ZipFile(root/'Zomboid_Latest_Full.zip', 'w') as z:
-    z.writestr('latest/../../escape', 'refused')
-PYLEGACY
-calls_before="$(wc -l < "$MOCK_DIR/calls.log")"
-if run_restore "$legacy"; then
-    ko "ancien ZIP : traversal accepté"
-elif grep -q 'Chemin ancien ZIP refusé' "${SANDBOX}/r-out.log" \
-    && [[ "$(cat "$R_WORLD/Saves/Multiplayer/old/player.bin")" == old-format \
-        && "$(wc -l < "$MOCK_DIR/calls.log")" == "$calls_before" ]]; then
-    ok "ancien ZIP : traversal refusé avant mutation/préparation unités"
-else
-    ko "ancien ZIP : refus non prouvé"; cat "${SANDBOX}/r-out.log"
-fi
-rm -rf "$legacy"
 
 # Une panne de renommage après le premier swap doit remettre les fichiers.
 reset_restore_env

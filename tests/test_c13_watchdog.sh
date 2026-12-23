@@ -6,8 +6,8 @@
 #       STATE_FILE, verrou monde --try avant SIGKILL, abandon si invocation
 #       changée, repli PID+ActiveEnter si InvocationID indisponible.
 #   (A) nominal, même invocation -> SIGKILL (systemctl kill appelé) + restart.
-#   (A0) ancien STATE_FILE à 4 champs toujours relu (pas de crash, réécrit à
-#       7 champs).
+#   (A0) STATE_FILE incomplet (4 champs) : compteur remis à zéro, réécrit à
+#       7 champs.
 #   (B) race : restart simulé PENDANT la capture (InvocationID basculé par un
 #       flipper dès le début du dump) -> kill ANNULÉ, pas de restart, reset.
 #   (C) InvocationID indisponible (vide) -> repli PID+ActiveEnter : MainPID
@@ -223,9 +223,9 @@ else
     ko "nominal : STATE_FILE inattendu : '$STATE_A'"
 fi
 
-# --- (A0) compat : ancien STATE_FILE à 4 champs -----------------------------------
-echo "== (A0) compat ancien format =="
-SB="$(setup_case compat)"
+# --- (A0) STATE_FILE incomplet : 4 champs -----------------------------------------
+echo "== (A0) état incomplet =="
+SB="$(setup_case incomplet)"
 printf '%s' "$INV_A" > "$SB/mock/mock_invocation"
 printf '123' > "$SB/mock/mock_mainpid"
 printf '1000000' > "$SB/mock/mock_enter"
@@ -235,14 +235,14 @@ mkdir -p "$SB/rt/pzmanager"
 printf '123 42 1999 08\n' > "$SB/rt/pzmanager/stallwatch.state"
 RC="$(run_watch "$SB" "$SB/stdout.log")"
 [[ "$RC" == "0" ]] \
-    && ok "compat : exit 0 sans crash sur 4 champs (rc=$RC)" \
-    || ko "compat : exit $RC -- $(tail -3 "$SB/stdout.log")"
+    && ok "incomplet : exit 0 sans crash sur 4 champs (rc=$RC)" \
+    || ko "incomplet : exit $RC -- $(tail -3 "$SB/stdout.log")"
 STATE_B="$(cat "$SB/rt/pzmanager/stallwatch.state" 2>/dev/null || true)"
-RE7B='^123 42 [0-9]+ [0-9]+ [0-9a-fA-F-]+ [0-9]+ [0-9]+$'
+RE7B="^123 42 [0-9]+ 0 $INV_A 123 1000000\$"
 if [[ "$STATE_B" =~ $RE7B ]]; then
-    ok "compat : état réécrit à 7 champs ('$STATE_B')"
+    ok "incomplet : compteur à zéro, état réécrit à 7 champs ('$STATE_B')"
 else
-    ko "compat : état inattendu : '$STATE_B'"
+    ko "incomplet : état inattendu : '$STATE_B'"
 fi
 
 # --- (B) race : restart PENDANT la capture -> abandon -----------------------------
