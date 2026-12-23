@@ -668,7 +668,6 @@ case "$_pz_caller" in
     "${_pz_guard_root}"/data/scripts/core/*.sh|"${_pz_guard_root}"/data/scripts/admin/*.sh|"${_pz_guard_root}"/data/scripts/backup/*.sh|"${_pz_guard_root}"/data/scripts/internal/*.sh|"${_pz_guard_root}"/data/scripts/discord/*.sh)
         if [[ "$(readlink -f -- "$0")" == "$(readlink -f -- "$_pz_caller")" ]] \
             && ! { [[ "$_pz_caller" == */core/pz.sh && "${1:-}" == status ]] \
-                || [[ "$_pz_caller" == */internal/checkDocsDuplication.sh ]] \
                 || [[ "$_pz_caller" == */internal/startServer.sh && "${1:-}" == --check ]]; }; then
             if ! python3 "${PZ_MANAGER_ROOT}/data/scripts/lib/shared_memory_budget.py" inside; then
                 exec bash "${PZ_MANAGER_ROOT}/data/scripts/lib/run_in_pz_slice.sh" /bin/bash "$0" "$@"
