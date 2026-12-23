@@ -69,13 +69,6 @@ apply_env_defaults() {
     local stopping="${1:-false}"
     # --- Utilisateur et chemins de base ---
     : "${PZ_USER:=$(id -un)}"
-    # C17 (split-users) : la JVM tourne sous PZ_GAME_USER, l'admin sous
-    # PZ_MANAGER_USER. Défaut = PZ_USER pour les deux : une install existante
-    # mono-user (ou un .env sans ces clés) fonctionne exactement comme avant.
-    : "${PZ_GAME_USER:=${PZ_USER}}"
-    : "${PZ_MANAGER_USER:=${PZ_USER}}"
-    : "${PZ_GAME_HOME:=/home/${PZ_GAME_USER}}"
-    : "${PZ_MANAGER_HOME:=/home/${PZ_MANAGER_USER}}"
     # PZ_MANAGER_DIR est un ALIAS de la racine déduite, pas une seconde source de
     # vérité : la moitié des scripts l'utilisaient (checkHeapAndRestart, fullBackup,
     # notifyServerReady...) et l'autre PZ_MANAGER_ROOT. Un .env recopié depuis une
@@ -162,7 +155,7 @@ apply_env_defaults() {
 
     # Optional restoration tool overrides from .env must reach Python readers.
     export PZ_RESTORE_JAVA PZ_RESTORE_JAVAC
-    export PZ_USER PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SCRIPTS_DIR \
+    export PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SCRIPTS_DIR \
            PZ_INSTALL_DIR PZ_CONTROL_PIPE PZ_SERVICE_NAME PZ_SOURCE_DIR \
            PZ_SERVER_NAME PZ_DB_PATH PZ_INI_PATH \
            STEAMCMD_PATH STEAM_APP_ID STEAM_BETA_BRANCH STEAM_LOGIN \

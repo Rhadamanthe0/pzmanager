@@ -101,8 +101,6 @@ load_root_env_declarative() {
     if [[ -n "$INSTALL_MANAGER_ROOT" ]]; then
         [[ "${PZ_USER:-$manager_name}" == "$manager_name" && "${PZ_HOME:-$manager_home}" == "$manager_home" ]] \
             || die "Identité/home déclarés incompatibles avec le propriétaire de l'installation."
-        [[ "${PZ_MANAGER_USER:-$manager_name}" == "$manager_name" && "${PZ_GAME_USER:-$manager_name}" == "$manager_name" ]] \
-            || die "Les identités jeu/manager doivent correspondre au propriétaire de l'installation."
         [[ "$(realpath -e -- "${PZ_MANAGER_DIR:-$INSTALL_MANAGER_ROOT}")" == "$(realpath -e -- "$INSTALL_MANAGER_ROOT")" ]] \
             || die "Alias PZ_MANAGER_DIR contradictoire avec la racine explicite."
         PZ_USER="$manager_name"
@@ -111,11 +109,6 @@ load_root_env_declarative() {
     fi
     : "${PZ_USER:=pzuser}"
     : "${PZ_HOME:=/home/${PZ_USER}}"
-    # C17 (split-users) : défaut = PZ_USER pour les deux (mono-user inchangé).
-    : "${PZ_GAME_USER:=${PZ_USER}}"
-    : "${PZ_MANAGER_USER:=${PZ_USER}}"
-    : "${PZ_GAME_HOME:=/home/${PZ_GAME_USER}}"
-    : "${PZ_MANAGER_HOME:=/home/${PZ_MANAGER_USER}}"
     : "${PZ_MANAGER_DIR:=${INSTALL_MANAGER_ROOT:-${PZ_HOME}/pzmanager}}"
     : "${PZ_DATA_DIR:=${PZ_MANAGER_DIR}/data}"
     : "${PZ_INSTALL_DIR:=${PZ_DATA_DIR}/pzserver}"
@@ -145,7 +138,7 @@ load_root_env_declarative() {
     : "${PZ_JDK_SOURCE:=debian}"
     : "${BACKUP_DIR:=${PZ_DATA_DIR}/dataBackups}"
     : "${SYNC_BACKUPS_DIR:=${PZ_DATA_DIR}/fullBackups}"
-    export PZ_USER PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_INSTALL_DIR PZ_SOURCE_DIR \
+    export PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_INSTALL_DIR PZ_SOURCE_DIR \
         PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH \
         STEAMCMD_PATH STEAM_APP_ID STEAM_BETA_BRANCH STEAM_LOGIN \
         JAVA_VERSION JAVA_PACKAGE JAVA_PATH PZ_JDK_SOURCE \
@@ -589,7 +582,7 @@ restore_zomboid_data() {
     cp -a "${SCRIPT_DIR}/.." "$runtime_root/data/scripts" || die "Copie du métier impossible."
     : > "$runtime_root/.env"
     for key in PZ_USER PZ_HOME PZ_MANAGER_DIR PZ_DATA_DIR PZ_SOURCE_DIR PZ_INSTALL_DIR \
-        PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH PZ_GAME_USER PZ_MANAGER_USER PZ_GAME_HOME PZ_MANAGER_HOME; do
+        PZ_SERVER_NAME PZ_SERVICE_NAME PZ_DB_PATH PZ_INI_PATH; do
         [[ -v "$key" ]] || continue
         printf 'export %s=%q\n' "$key" "${!key}" >> "$runtime_root/.env"
     done
@@ -607,8 +600,6 @@ restore_zomboid_data() {
 }
 
 restore_backup() {
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : split multi-UID non pris en charge, aucun fichier modifié."
     # Flags dans tout ordre : restore PATH [--force] [--restore-ssh].
     local backup_path="" arg
     for arg in "$@"; do
@@ -850,9 +841,6 @@ install_systemd_services() {
     echo "Installation des services systemd..."
     as_manager mkdir -p "$systemd_dir"
 
-    # Un plafond --user ne peut pas agréger deux UID distincts.
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : mode split multi-UID non pris en charge."
     as_manager cp "$templates_dir/pz.slice" "$systemd_dir/pz.slice"
 
     # Outside Zomboid so that a full restore cannot move the pending intent.
@@ -918,12 +906,10 @@ generate_admin_password() {
 
     # Générer un mot de passe admin pour le premier démarrage
     local password; password="$(generate_password)"
-    # Propriétaire = compte du service (PZ_MANAGER_USER, = PZ_USER en
-    # mono-user) : créé par root, le fichier serait sinon root-owned et donc
+    # Propriétaire = compte du service : créé par root, le fichier serait sinon
     # illisible pour le service. Créer le fichier DÉJÀ en 600 : un `echo >`
     # suivi d'un chmod le laisse lisible par tous (umask 022) le temps de
     # l'écriture.
-    local owner="${PZ_MANAGER_USER:-${PZ_USER:-pzuser}}"
     as_manager install -m 600 /dev/null "$password_file"
     printf '%s\n' "$password" | as_manager tee "$password_file" >/dev/null
     as_manager chmod 600 "$password_file"
@@ -985,8 +971,6 @@ install_zomboid_manager() {
 }
 
 install_zomboid() {
-    [[ "${PZ_GAME_USER:-$PZ_USER}" == "${PZ_MANAGER_USER:-$PZ_USER}" ]] \
-        || die "Budget PZ partagé : split multi-UID non pris en charge, aucun fichier modifié."
     local do_server_install=true runtime_dir
     echo "=== Installation serveur Project Zomboid (utilisateur: $PZ_USER) ==="
     if [[ -f "$PZ_INSTALL_DIR/ProjectZomboid64" ]] && ! confirm_action "Réinstaller/mettre à jour le serveur ?"; then

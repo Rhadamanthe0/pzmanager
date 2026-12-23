@@ -5,7 +5,7 @@
 #   (0) statique : owner = compte du service + mode 0600, skip si existant sauf
 #       --force, fail_on_error + strict pour daemon-reload/enable zomboid.service,
 #       user_systemctl tolérant conservé (timers, documenté).
-#   (A) generate_admin_password : chown vers PZ_MANAGER_USER + chmod 600 émis,
+#   (A) generate_admin_password : fichier créé par le compte du service, chmod 600 émis,
 #       mode réel 600 (si le FS le porte), contenu non vide.
 #   (B) idempotence : 2e run sans --force ne régénère pas (contenu identique,
 #       generate_password non rappelé) ; --force régénère.
@@ -50,9 +50,6 @@ FS_MODES="$(probe_fs_modes)"
 
 # --- (0) statique ---------------------------------------------------------------
 echo "== (0) statique =="
-grep -q 'PZ_MANAGER_USER' "$CONF_INIT" \
-    && ok "compte du service (PZ_MANAGER_USER) référencé" \
-    || ko "PZ_MANAGER_USER absent"
 grep -q 'as_manager install -m 600 /dev/null "\$password_file"' "$CONF_INIT" \
     && ok "création du secret sous manager en 0600" || ko "création manager du secret absente"
 grep -q 'chmod 600 "\$password_file"' "$CONF_INIT" \
@@ -140,7 +137,7 @@ export PATH="$BIN:$PATH"
 # donc les variables directement comme le ferait le .env parsé.
 # shellcheck disable=SC1090
 source "$CONF_INIT"
-export PZ_USER="pzmgr" PZ_MANAGER_USER="pzmgr" PZ_GAME_USER="pzmgr"
+export PZ_USER="pzmgr"
 export PZ_HOME="$S/home/pzmgr" PZ_MANAGER_DIR="$MGR/pzmanager"
 FORCE_MODE=false
 : > "$MOCK_DIR/calls.log"

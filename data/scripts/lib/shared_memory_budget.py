@@ -64,8 +64,9 @@ def check_identity(env_file, user=None):
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", value):
                 raise ValueError("Identité PZ non déclarative : refus avant installation.")
             values[key] = value
-    if values.get("PZ_GAME_USER", values["PZ_USER"]) != values.get("PZ_MANAGER_USER", values["PZ_USER"]):
-        raise ValueError("Budget partagé incompatible avec split multi-UID : aucune donnée modifiée.")
+    if len(set(values.values())) != 1:
+        raise ValueError("Le .env désigne deux comptes différents (PZ_USER, PZ_GAME_USER, "
+                         "PZ_MANAGER_USER) : refusé, aucune donnée modifiée.")
 
 
 def main(argv=None):

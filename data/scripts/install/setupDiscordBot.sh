@@ -26,7 +26,6 @@ fi
 python3 "${SCRIPT_DIR}/../lib/shared_memory_budget.py" check
 source "${SCRIPT_DIR}/../lib/common.sh"
 source_env
-[[ "${PZ_GAME_USER}" == "${PZ_MANAGER_USER}" ]] || die "Budget partagé incompatible avec split multi-UID."
 
 # Requis pour systemctl --user (ex. si lancé hors session interactive)
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"

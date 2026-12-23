@@ -354,8 +354,9 @@ commande échoue, sans repli hors budget et sans flagENV de contournement.
 Aide et bootstrap restent utilisables avant installation. Les installateurs
 root (comptes, paquets, pare-feu) sont du bootstrap hôte, hors du budget PZ ;
 les opérations courantes, y compris leurs descendants `sudo`, héritent du
-parent. Le mode split avec deux UID distincts est refusé par l'installation
-unifiée : une slice utilisateur ne peut pas agréger deux gestionnaires.
+parent. Un seul compte porte le jeu et la gestion, car une slice utilisateur ne peut pas
+agréger deux gestionnaires. Un `.env` qui désigne deux comptes différents
+(`PZ_USER`, `PZ_GAME_USER`, `PZ_MANAGER_USER`) est refusé avant toute modification.
 
 Pour une installation existante, `pzm install budget` pose uniquement le parent
 et les drop-ins de placement/garde après archivage privé et arrêt de tous les

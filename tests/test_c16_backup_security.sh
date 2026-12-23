@@ -378,7 +378,7 @@ fresh_backup_case() {
     echo "ini" > "$bkp/snap1/Server/servertest.ini"
     ln -sfnT "$bkp/snap1" "$bkp/latest"
     export PZ_HOME="$home" PZ_MANAGER_DIR="$mgr" PZ_DATA_DIR="$datadir" \
-        PZ_SCRIPTS_DIR="$scripts" PZ_MANAGER_HOME="$home" PZ_GAME_HOME="$home"
+        PZ_SCRIPTS_DIR="$scripts"
     export WHITELIST_LEDGER="${datadir}/whitelistLedger.csv"
     echo "u;1;2026-01-01 00:00:00" > "$WHITELIST_LEDGER"
     export BACKUP_DIR="$bkp" BACKUP_LATEST_LINK="$bkp/latest" SYNC_BACKUPS_DIR="$BK_SYNC"
@@ -459,14 +459,13 @@ reset_restore_env() {
     cp "$ROOT/data/scripts/internal/configureWritingTextOnly.py" "$R_MGR/data/scripts/internal/"
     cp "$ROOT/data/setupTemplates/pz.slice" "$R_MGR/data/setupTemplates/"
     export PZ_USER="pzuser" PZ_HOME="$R_HOME" PZ_MANAGER_DIR="$R_MGR"
-    export PZ_MANAGER_HOME="$R_HOME" PZ_GAME_HOME="$R_HOME"
     export PZ_SOURCE_DIR="$R_WORLD" PZ_SUDOERS_DEST="${R_SUDOERS}/pzuser"
     export BACKUP_DIR="${SANDBOX}/r-bkp" SYNC_BACKUPS_DIR="${SANDBOX}/r-sync"
     export RESTORE_SSH=false FORCE_MODE=true PZ_RESTORE_PRIVATE_KEYS=0 MOCK_RESTORE_STATE=inactive
     export PZ_DATA_DIR="$R_MGR/data"
     export PZ_SERVER_NAME=servertest
     # Root bootstrap exported these outputs before this fixture selected its world.
-    unset PZ_GAME_USER PZ_MANAGER_USER PZ_DB_PATH PZ_INI_PATH
+    unset PZ_DB_PATH PZ_INI_PATH
     echo "SYSTEM-SENTINEL" > "$PZ_SUDOERS_DEST"
     : > "${MOCK_DIR}/calls.log"
     : > "${MOCK_DIR}/age.log"

@@ -83,22 +83,19 @@ require_command() {
     command -v "$cmd" >/dev/null 2>&1 || { echo "[ERROR] la commande '$cmd' est requise mais introuvable" >&2; exit 1; }
 }
 
-# C17 : paramétrique pour créer le compte jeu ET le compte admin quand ils
-# diffèrent. Appel sans argument = comportement historique (crée PZ_USER).
 create_user() {
-    local target_user="${1:-$PZ_USER}"
     require_command id
     require_command useradd
-    if id -u "$target_user" >/dev/null 2>&1; then
-        echo "[INFO] L'utilisateur $target_user existe déjà"
+    if id -u "$PZ_USER" >/dev/null 2>&1; then
+        echo "[INFO] L'utilisateur $PZ_USER existe déjà"
         return
     fi
-    useradd -m -s /bin/bash "$target_user"
-    echo "[INFO] Utilisateur $target_user créé"
+    useradd -m -s /bin/bash "$PZ_USER"
+    echo "[INFO] Utilisateur $PZ_USER créé"
 }
 
 harden_manager_secrets() {
-    local mgr_home="${PZ_MANAGER_HOME:-$PZ_HOME}" secrets_file="$ENV_FILE"
+    local mgr_home="$PZ_HOME" secrets_file="$ENV_FILE"
     local ssh_dir="${mgr_home}/.ssh"
     [[ ! -L "$secrets_file" && ! -L "$ssh_dir" ]] \
         || { echo "[ERROR] Secret manager symbolique refusé." >&2; return 1; }
@@ -345,16 +342,6 @@ main() {
         load_ports_from_env "$ENV_FILE"
         echo "[INFO] Ports chargés depuis $ENV_FILE"
     fi
-
-    # C17 : comptes jeu (JVM) / admin lus depuis le .env via le parsing
-    # déclaratif ci-dessus ; défaut = PZ_USER pour les deux (mono-user inchangé).
-    : "${PZ_GAME_USER:=${PZ_USER}}"
-    : "${PZ_MANAGER_USER:=${PZ_USER}}"
-    : "${PZ_GAME_HOME:=$PZ_HOME}"
-    : "${PZ_MANAGER_HOME:=$PZ_HOME}"
-
-    [[ "$PZ_GAME_USER" == "$PZ_MANAGER_USER" ]] \
-        || { echo "[FATAL] Budget PZ partagé incompatible avec split multi-UID ; aucun compte modifié." >&2; exit 1; }
 
     if [[ -n "${SETUP_SUDOERS_ONLY:-}" ]]; then
         install_sudoers || exit 1
