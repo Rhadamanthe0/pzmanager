@@ -564,75 +564,6 @@ wait_for_server_ready() {
     return 1
 }
 
-# --- Répertoire privé pour marqueurs/verrous (anti-/tmp prévisible) ---------------
-# Même motif que world_lock_path (lib/world_lock.sh) pour le verrou monde : le
-# marqueur de cooldown heapcheck et les verrous /tmp prévisibles laissaient un
-# autre utilisateur local bloquer les restarts (fichier futur) ou les opérations
-# serveur/backup (flock adverse, pré-création hostile). Ce helper donne le même
-# abri à tous : ${XDG_RUNTIME_DIR}/pzmanager/ (géré par pam_systemd, un par
-# utilisateur, insensible à PrivateTmp), avec repli /tmp/pzmanager-<user>/ 0700.
-# Fail-closed : un dossier de repli pré-créé par un tiers (non possédé) fait
-# échouer l'appel (retour 1) au lieu d'y écrire.
-# Usage: private_state_path <nom-fichier>  -> imprime le chemin (crée le dossier 0700)
-private_state_path() {
-    local name="${1:-}" user runtime dir parent owner mode state_file
-    # Nom simple uniquement : pas de chemin (échappée du dossier privé impossible).
-    [[ -n "$name" && "$name" != *"/"* ]] || return 1
-    user="$(id -un 2>/dev/null || echo unknown)"
-    runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}"
-    [[ "$runtime" == /* ]] || return 1
-    # Garder les LF des noms ; les expansions évitent le retrait de LF par $(...).
-    while [[ "$runtime" != / && "$runtime" == */ ]]; do runtime="${runtime%/}"; done
-    if [[ -e "$runtime" || -L "$runtime" ]]; then
-        # Refuser une racine runtime détournée ou possédée par un autre UID.
-        [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || return 1
-        dir="${runtime}/pzmanager"
-    else
-        # Repli sans session pam_systemd ; le dossier doit rester privé.
-        dir="/tmp/pzmanager-${user}"
-    fi
-
-    # Un répertoire final en 0700 ne suffit pas si son parent est remplaçable.
-    # Seul /tmp root:sticky peut être ouvert en écriture à d'autres utilisateurs.
-    parent="${dir%/*}"
-    [[ -n "$parent" ]] || parent=/
-    while :; do
-        while [[ "$parent" != / && "$parent" == */ ]]; do parent="${parent%/}"; done
-        [[ -d "$parent" && ! -L "$parent" ]] || return 1
-        owner="$(stat -c %u -- "$parent" 2>/dev/null)" || return 1
-        mode="$(stat -c %a -- "$parent" 2>/dev/null)" || return 1
-        [[ "$owner" == 0 || -O "$parent" ]] || return 1
-        if (( (8#$mode & 0022) != 0 )); then
-            [[ "$owner" == 0 && -k "$parent" ]] || return 1
-        fi
-        [[ "$parent" == / ]] && break
-        parent="${parent%/*}"
-        [[ -n "$parent" ]] || parent=/
-    done
-
-    if [[ -e "$dir" || -L "$dir" ]]; then
-        [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-    else
-        # Un autre appel peut gagner la création entre le test et mkdir.
-        # Revalider son inode avant chmod, sans créer d'ancêtres.
-        if ! (umask 077; mkdir -m 0700 -- "$dir" 2>/dev/null); then
-            [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-        fi
-    fi
-    chmod 0700 -- "$dir" 2>/dev/null || return 1
-    [[ -d "$dir" && ! -L "$dir" && -O "$dir" &&
-       "$(stat -c %a -- "$dir" 2>/dev/null)" == 700 ]] || return 1
-
-    # Ne pas remettre un chemin prépositionné (symlink, FIFO, hardlink) à un
-    # appelant qui l'ouvrirait en écriture avant d'avoir lui-même pu le vérifier.
-    state_file="${dir}/${name}"
-    if [[ -e "$state_file" || -L "$state_file" ]]; then
-        [[ -f "$state_file" && ! -L "$state_file" && -O "$state_file" ]] || return 1
-        [[ "$(stat -c %h -- "$state_file" 2>/dev/null)" == 1 ]] || return 1
-    fi
-    printf '%s\n' "$state_file"
-}
-
 # --- Verrous d'exclusion mutuelle ---------------------------------------------
 # Tous les verrous du produit passent par flock. Deux propriétés en découlent, et
 # c'est tout ce qu'il faut savoir : le verrou est pris atomiquement (pas de fenêtre
@@ -662,54 +593,6 @@ MAINTENANCE_LOCK_FD=""
 : "${SERVERCTL_LOCK_FILE:=}"
 : "${SERVERCTL_LOCK_FD:=}"
 
-# Le chemin partagé prévisible permettait à un autre utilisateur de tenir
-# un flock adverse. Résoudre seulement à l'acquisition : common.sh sert aussi
-# aux lecteurs et à l'ExecStartPre confiné, qui n'ont pas besoin de ce verrou.
-serverctl_lock_path() {
-    local runtime dir parent owner mode lock_file
-    runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    [[ "$runtime" == /* ]] || return 1
-    if [[ -e "$runtime" || -L "$runtime" ]]; then
-        [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || return 1
-        dir="${runtime}/pzmanager"
-    else
-        dir="/tmp/pzmanager-$(id -un)"
-    fi
-    # Un répertoire privé sous un parent remplaçable ne protège pas son inode.
-    # Le parent sticky possédé par root (/tmp) préserve ses enfants possédés.
-    parent="$(dirname "$dir")"
-    while :; do
-        [[ -d "$parent" && ! -L "$parent" ]] || return 1
-        owner="$(stat -c %u "$parent")" || return 1
-        mode="$(stat -c %a "$parent")" || return 1
-        [[ "$owner" == 0 || -O "$parent" ]] || return 1
-        if (( (8#$mode & 0022) != 0 )); then
-            [[ "$owner" == 0 && -k "$parent" ]] || return 1
-        fi
-        [[ "$parent" == / ]] && break
-        parent="$(dirname "$parent")"
-    done
-    if [[ -e "$dir" || -L "$dir" ]]; then
-        [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-    else
-        # Un autre appel peut gagner la création entre le test et mkdir.
-        # Revalider son inode avant chmod, sans créer d'ancêtres.
-        if ! (umask 077; mkdir -m 0700 -- "$dir" 2>/dev/null); then
-            [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
-        fi
-    fi
-    # Même sélection que private_state_path, mais résolue une seule fois :
-    # l'apparition du runtime ne doit pas déplacer le verrou après validation.
-    chmod 0700 -- "$dir" || return 1
-    [[ "$(stat -c %a "$dir")" == 700 ]] || return 1
-    lock_file="${dir}/serverctl.lock"
-    if [[ -e "$lock_file" || -L "$lock_file" ]]; then
-        [[ -f "$lock_file" && ! -L "$lock_file" && -O "$lock_file" ]] || return 1
-        [[ "$(stat -c %h "$lock_file")" == 1 ]] || return 1
-    fi
-    printf '%s\n' "$lock_file"
-}
-
 # Prend un verrou flock NON BLOQUANT sur $1 et publie le fd dans la variable
 # nommée $2. Retour 0 si acquis, 1 si déjà tenu par quelqu'un d'autre.
 # Usage: try_lock /chemin/du.lock NOM_DE_VARIABLE_FD
@@ -728,7 +611,9 @@ try_lock() {
 acquire_serverctl_lock_or_die() {
     local message="${1:-}"
     [[ -n "$message" ]] || message="Une opération serveur ou une écriture dans le monde est déjà en cours. Attends qu'elle se termine."
-    SERVERCTL_LOCK_FILE="$(serverctl_lock_path)" \
+    # Résolu seulement à l'acquisition : common.sh sert aussi aux lecteurs et à
+    # l'ExecStartPre confiné, qui n'ont pas besoin de ce verrou.
+    SERVERCTL_LOCK_FILE="$(private_state_path serverctl.lock)" \
         || die "Répertoire ou fichier du verrou serverctl non sûr : opération refusée."
     if [[ -n "$SERVERCTL_LOCK_FD" ]]; then
         # Une variable héritée ne prouve rien : vérifier l'inode ET l'OFD qui

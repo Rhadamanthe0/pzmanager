@@ -42,9 +42,10 @@ class ReadyNotificationTests(unittest.TestCase):
         self.script.chmod(0o755)
         self.discord.chmod(0o755)
         common_source = (ROOT / "data/scripts/lib/common.sh").read_text()
-        helper_start = common_source.index("private_state_path() {")
-        helper_end = common_source.index("\n}\n", helper_start) + 2
-        private_state_helper = common_source[helper_start:helper_end]
+        lock_source = (ROOT / "data/scripts/lib/world_lock.sh").read_text()
+        helper_start = lock_source.index("private_state_path() {")
+        helper_end = lock_source.index("\n}\n", helper_start) + 2
+        private_state_helper = lock_source[helper_start:helper_end]
         console_start = common_source.index('console_players_responded() {')
         console_end = common_source.index('\n}\n', console_start) + 2
         console_helper = common_source[console_start:console_end]

@@ -35,6 +35,8 @@
 # section critique. Seul le retour à 0 libère réellement (flock -u + close).
 #
 # API :
+#   private_state_path NOM           -> imprime le chemin d'un fichier d'état
+#                                       ou de verrou du dossier privé.
 #   world_lock_path                  -> imprime le chemin du verrou (crée le
 #                                       dossier en 0700). Une seule ligne stdout.
 #   acquire_world_lock [--try|--required] (défaut: --required)
@@ -53,27 +55,35 @@ PZ_WORLD_LOCK_LOADED=1
 : "${PZ_WORLD_LOCK_FD:=}"
 export PZ_WORLD_LOCK_DEPTH PZ_WORLD_LOCK_FD
 
-# Imprime le chemin du verrou monde (stdout, une ligne). Crée le dossier
-# parent en 0700, avec validation du propriétaire, des ancêtres et des liens.
-world_lock_path() {
-    local user runtime dir parent owner mode lock_file
+# Abri privé des verrous et marqueurs : ${XDG_RUNTIME_DIR}/pzmanager/ (un par
+# utilisateur, insensible à PrivateTmp), sinon /tmp/pzmanager-<user>/, en 0700.
+# Un nom prévisible sous /tmp laisserait un autre utilisateur local tenir un
+# verrou ou pré-créer un fichier. Fail-closed : tout chemin non sûr rend 1.
+# Usage: private_state_path <nom-fichier>  -> imprime le chemin (crée le dossier)
+private_state_path() {
+    local name="${1:-}" user runtime dir parent owner mode state_file
+    # Nom simple uniquement : pas de chemin (échappée du dossier privé impossible).
+    [[ -n "$name" && "$name" != *"/"* ]] || return 1
     user="$(id -un 2>/dev/null || echo unknown)"
     runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}"
     [[ "$runtime" == /* ]] || return 1
+    # Garder les LF des noms ; les expansions évitent le retrait de LF par $(...).
+    while [[ "$runtime" != / && "$runtime" == */ ]]; do runtime="${runtime%/}"; done
     if [[ -e "$runtime" || -L "$runtime" ]]; then
-        # Une valeur XDG_RUNTIME_DIR détournée ne doit pas déplacer le verrou
-        # global dans une arborescence appartenant à un autre utilisateur.
+        # Refuser une racine runtime détournée ou possédée par un autre UID.
         [[ -d "$runtime" && ! -L "$runtime" && -O "$runtime" ]] || return 1
         dir="${runtime}/pzmanager"
     else
-        # Repli historique pour les processus sans session systemd utilisateur.
+        # Repli sans session pam_systemd ; le dossier doit rester privé.
         dir="/tmp/pzmanager-${user}"
     fi
 
-    # Contrôler les ancêtres : même un dossier final en 0700 est remplaçable
-    # si son parent appartient à un tiers ou est inscriptible sans sticky root.
-    parent="$(dirname -- "$dir")"
+    # Un répertoire final en 0700 ne suffit pas si son parent est remplaçable.
+    # Seul /tmp root:sticky peut être ouvert en écriture à d'autres utilisateurs.
+    parent="${dir%/*}"
+    [[ -n "$parent" ]] || parent=/
     while :; do
+        while [[ "$parent" != / && "$parent" == */ ]]; do parent="${parent%/}"; done
         [[ -d "$parent" && ! -L "$parent" ]] || return 1
         owner="$(stat -c %u -- "$parent" 2>/dev/null)" || return 1
         mode="$(stat -c %a -- "$parent" 2>/dev/null)" || return 1
@@ -82,11 +92,10 @@ world_lock_path() {
             [[ "$owner" == 0 && -k "$parent" ]] || return 1
         fi
         [[ "$parent" == / ]] && break
-        parent="$(dirname -- "$parent")"
+        parent="${parent%/*}"
+        [[ -n "$parent" ]] || parent=/
     done
 
-    # Vérifier AVANT chmod : chmod suit les symlinks, même si le code rejette
-    # ensuite la cible. mkdir sans -p ne crée aucun ancêtre non validé.
     if [[ -e "$dir" || -L "$dir" ]]; then
         [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
     else
@@ -96,17 +105,22 @@ world_lock_path() {
             [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
         fi
     fi
-    chmod 0700 -- "$dir" || return 1
+    chmod 0700 -- "$dir" 2>/dev/null || return 1
     [[ -d "$dir" && ! -L "$dir" && -O "$dir" &&
        "$(stat -c %a -- "$dir" 2>/dev/null)" == 700 ]] || return 1
 
-    lock_file="${dir}/world.lock"
-    if [[ -e "$lock_file" || -L "$lock_file" ]]; then
-        [[ -f "$lock_file" && ! -L "$lock_file" && -O "$lock_file" ]] || return 1
-        [[ "$(stat -c %h -- "$lock_file" 2>/dev/null)" == 1 ]] || return 1
+    # Ne pas remettre un chemin prépositionné (symlink, FIFO, hardlink) à un
+    # appelant qui l'ouvrirait en écriture avant d'avoir lui-même pu le vérifier.
+    state_file="${dir}/${name}"
+    if [[ -e "$state_file" || -L "$state_file" ]]; then
+        [[ -f "$state_file" && ! -L "$state_file" && -O "$state_file" ]] || return 1
+        [[ "$(stat -c %h -- "$state_file" 2>/dev/null)" == 1 ]] || return 1
     fi
-    printf '%s\n' "$lock_file"
+    printf '%s\n' "$state_file"
 }
+
+# Imprime le chemin du verrou monde (stdout, une ligne).
+world_lock_path() { private_state_path world.lock; }
 
 # Usage: acquire_world_lock [--try|--required]
 acquire_world_lock() {
