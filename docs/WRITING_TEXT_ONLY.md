@@ -42,6 +42,10 @@ dépendance absente produit un diagnostic explicite et bloque le démarrage avan
 toute mutation du monde ; l'échec du nettoyage n'est jamais ignoré. La politique
 native peut déjà avoir été appliquée aux fichiers de configuration.
 Un format ambigu, une sauvegarde incohérente ou une erreur bloque le démarrage.
+Le jeu écrit une clé en double dans `servertest_SandboxVars.lua` quand un mod
+déclare deux fois la même option ; à la lecture, il garde la dernière valeur.
+Un tel doublon est accepté dans la table d'un mod. Il reste refusé à la racine de
+`SandboxVars` et dans `ProjectWriting`, où il rendrait l'écriture ambiguë.
 Le nettoyeur prend en charge les formats 249, 251 et 253, vérifiés avec PZ 42.23.0.
 Le lecteur natif exige PZ 42.23 ou une version ultérieure compatible.
 Un corps transporté comme objet contient ses propres objets et sa propre version.
