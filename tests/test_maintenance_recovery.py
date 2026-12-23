@@ -594,7 +594,7 @@ sys.exit(1 if Path(os.environ['MAINT_TEST_SERVER_STATE']).with_suffix('.ready-pr
         self.progress.mkdir(mode=0o700,parents=True)
         p=self.invoke('--no-reboot')
         self.assertEqual(p.returncode,1,p.stdout+p.stderr)
-        self.assertIn('arrêt du jeu refusé',p.stdout+p.stderr)
+        self.assertIn('« maintenance en cours » non sûr ou inaccessible',p.stdout+p.stderr)
         self.assertFalse([e for e in self.recorded() if e['kind']=='pz'],p.stdout+p.stderr)
 
     # --- Échec avant la prise en charge du redémarrage (référentiel §2) ---

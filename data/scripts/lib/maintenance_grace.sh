@@ -66,10 +66,11 @@ maint_reboot_owner_file() {
     printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pzmanager/maintenance.reboot_owner"
 }
 
-# À appeler dès qu'un `sudo /sbin/reboot` est accepté. Retire le fichier
-# « maintenance en cours » : le démarrage de la machine relance le jeu.
-# Inscrit l'INVOCATION_ID : l'ExecStopPost ne redemande pas ce redémarrage. Écrit seulement
-# à l'acceptation : un SIGKILL plus tôt laisse l'ExecStopPost redémarrer.
+# La maintenance l'appelle dès qu'un `sudo /sbin/reboot` est accepté.
+# Retire le fichier « maintenance en cours » : le démarrage de la machine
+# relance le jeu. Inscrit l'INVOCATION_ID de l'unité : l'ExecStopPost ne
+# redemande pas ce redémarrage. Écrit seulement à l'acceptation : un SIGKILL
+# plus tôt laisse l'ExecStopPost redémarrer.
 # Hors systemd, rien à inscrire. Un échec d'écriture laisse l'ExecStopPost
 # redémarrer : au pire, une seconde demande de redémarrage. Ne renvoie
 # jamais d'échec.

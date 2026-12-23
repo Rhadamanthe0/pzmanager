@@ -92,4 +92,4 @@ if ! sudo /sbin/reboot; then
     notify "Redémarrage machine refusé après l'échec de la maintenance — intervention manuelle requise." || true
     exit 1
 fi
-maint_claim_reboot
+maint_progress_clear
