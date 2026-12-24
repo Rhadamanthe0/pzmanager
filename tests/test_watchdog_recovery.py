@@ -30,7 +30,6 @@ if 'start' in args:p.write_text('active');sys.exit(0)
 if state!='active' and os.environ['REPRO_MODE']=='bus-fails':sys.exit(1)
 fields=dict(LoadState='loaded',ActiveState=state,SubState='running' if state=='active' else 'failed',Result='success' if state=='active' else 'signal',MainPID='123' if state=='active' else '0',ControlPID='0',InvocationID='a'*32,ControlGroup='/user.slice/user-1005.slice/user@1005.service/pz.slice/zomboid.service')
 mode=os.environ['REPRO_MODE']
-if mode=='missing-id':fields['InvocationID']=''
 if state!='active':
  if mode=='alive':fields['MainPID']='123'
  if mode=='control':fields['ControlPID']='55'

@@ -49,8 +49,9 @@ def install(templates, unit_dir):
             targets[unit_dir / (unit + ".d") / "90-pz-shared-budget.conf"] = guard.encode()
     if (unit_dir / "zomboid.socket").exists():
         targets[unit_dir / "zomboid.socket.d" / "90-pz-shared-budget.conf"] = b"[Socket]\nSlice=pz.slice\n"
-    # Valider chaque cible avant la première écriture : aucun refus ne doit
-    # laisser une pose à moitié appliquée pour un fichier déjà invalide.
+    # Valider chaque fichier cible avant la première écriture : aucun refus
+    # pour cible invalide ne doit laisser une pose à moitié appliquée.
+    # Le contrôle du répertoire parent, lui, reste dans la boucle d'écriture.
     existing = {path: _existing(path) for path in targets}
     for path, data in targets.items():
         if path.parent.is_symlink():
