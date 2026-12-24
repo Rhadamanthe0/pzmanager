@@ -1,6 +1,5 @@
 """Vrais validateurs sur faux cgroups privés : aucun cgroup hôte modifié."""
 import importlib.util
-import json
 import os
 import shlex
 from pathlib import Path
@@ -178,30 +177,35 @@ class BudgetMigration(unittest.TestCase):
         self.units.mkdir()
         for unit in [*migration.UNITS, "zomboid.socket"]:
             (self.units / unit).write_text("local unit sentinel\n")
-        self.archives = self.root / "private"
 
     def response(self, *args, **kwargs):
         return subprocess.CompletedProcess([], 0, stdout="inactive\n")
 
-    def test_archives_preserve_custom_units_and_dropins_no_start(self):
+    def test_preserve_custom_units_and_dropins_no_start(self):
         custom = self.units / "zomboid.service.d/custom.conf"
         custom.parent.mkdir()
         custom.write_text("[Service]\nCPUWeight=1000\n")
+        slice_file = self.units / "pz.slice"
+        slice_file.write_text("previous slice\n")
+        slice_file.chmod(0o640)
         with patch.object(migration.subprocess, "run", side_effect=self.response) as bus:
-            archive = migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
+            migration.install(ROOT / "data/setupTemplates", self.units)
         self.assertEqual(custom.read_text(), "[Service]\nCPUWeight=1000\n")
         self.assertEqual((self.units / "zomboid.service").read_text(), "local unit sentinel\n")
         self.assertIn("[Socket]\nSlice=pz.slice", (self.units / "zomboid.socket.d/90-pz-shared-budget.conf").read_text())
-        manifest = json.loads((archive / "manifest.json").read_text())
-        self.assertEqual(len(manifest["applied"]), 11)
-        self.assertEqual(archive.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(slice_file.read_bytes(), (ROOT / "data/setupTemplates/pz.slice").read_bytes())
+        self.assertEqual(slice_file.stat().st_mode & 0o777, 0o640)
+        applied = [self.units / "pz.slice"] + [
+            self.units / (unit + ".d") / "90-pz-shared-budget.conf" for unit in migration.UNITS
+        ] + [self.units / "zomboid.socket.d/90-pz-shared-budget.conf"]
+        self.assertEqual(len(applied), 11)
+        self.assertTrue(all(path.is_file() for path in applied))
         self.assertTrue(all("start" not in call.args[0] for call in bus.call_args_list))
-        row = next(row for row in manifest["rows"] if row["path"] == str(custom))
-        self.assertEqual(Path(row["archive"]).read_bytes(), custom.read_bytes())
+        self.assertEqual([child.name for child in self.root.iterdir()], ["units"])
 
     def test_only_maintenance_dropin_adds_reboot_guard(self):
         with patch.object(migration.subprocess, "run", side_effect=self.response):
-            migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
+            migration.install(ROOT / "data/setupTemplates", self.units)
         for unit in migration.UNITS:
             text = (self.units / (unit + ".d") / "90-pz-shared-budget.conf").read_text()
             if unit == "pz-maintenance.service":
@@ -216,29 +220,30 @@ class BudgetMigration(unittest.TestCase):
             with patch.object(migration.subprocess, "run", side_effect=error,
                               return_value=subprocess.CompletedProcess([], 0, stdout="active\n")):
                 with self.assertRaises((ValueError, subprocess.SubprocessError)):
-                    migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
+                    migration.install(ROOT / "data/setupTemplates", self.units)
             self.assertFalse((self.units / "pz.slice").exists())
-            self.assertFalse(self.archives.exists())
 
-    def test_symlink_refused_and_concurrent_changes_do_not_get_overwritten(self):
+    def test_symlink_and_non_regular_targets_refused_before_writing(self):
         target = self.units / "pz.slice"
         target.symlink_to(self.root / "outside")
         with patch.object(migration.subprocess, "run", side_effect=self.response):
             with self.assertRaises(ValueError):
-                migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
+                migration.install(ROOT / "data/setupTemplates", self.units)
+        self.assertFalse((self.units / "zomboid.service.d/90-pz-shared-budget.conf").exists())
         target.unlink()
-        original = migration.tempfile.NamedTemporaryFile
-
-        def changing(*args, **kwargs):
-            result = original(*args, **kwargs)
-            (self.units / "zomboid.service").write_text("concurrent owner\n")
-            return result
-
-        with patch.object(migration.subprocess, "run", side_effect=self.response), \
-                patch.object(migration.tempfile, "NamedTemporaryFile", side_effect=changing):
+        target.mkdir()
+        with patch.object(migration.subprocess, "run", side_effect=self.response):
             with self.assertRaises(ValueError):
-                migration.install(ROOT / "data/setupTemplates", self.units, self.archives)
-        self.assertEqual((self.units / "zomboid.service").read_text(), "concurrent owner\n")
+                migration.install(ROOT / "data/setupTemplates", self.units)
+        self.assertFalse((self.units / "zomboid.service.d/90-pz-shared-budget.conf").exists())
+        target.rmdir()
+        dropin_dir = self.units / "zomboid.service.d"
+        dropin_dir.mkdir(exist_ok=True)
+        (dropin_dir / "90-pz-shared-budget.conf").symlink_to(self.root / "outside")
+        with patch.object(migration.subprocess, "run", side_effect=self.response):
+            with self.assertRaises(ValueError):
+                migration.install(ROOT / "data/setupTemplates", self.units)
+        self.assertFalse((self.units / "pz.slice").exists())
 
 
 if __name__ == "__main__":

@@ -222,7 +222,8 @@ else:sys.exit(89)
         self.assertIn('Lanceur effectif',failed.stderr)
         self.assertEqual((self.ini.read_bytes(),self.db.read_bytes()),before)
         self.assertFalse(any(word in line.split() for line in events.read_text().splitlines() for word in ('start','stop','restart','kill')))
-        self.assertTrue(list((self.home/'.local/state/pzmanager').glob('shared-budget-*/manifest.json')))
+        self.assertTrue((unit_dir/'pz.slice').is_file())
+        self.assertFalse((self.home/'.local/state/pzmanager').exists())
 
 
     def identity_targets(self,field,value):

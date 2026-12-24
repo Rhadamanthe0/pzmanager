@@ -291,15 +291,15 @@ Do not lower the cgroup limit around an already running 20 GiB heap.
    `python3 data/scripts/lib/jvm_memory_budget.py check data/pzserver/ProjectZomboid64.json --planned-limit 20G`.
    This offline command neither writes data nor proves the live budget.
 3. Stop all PZ services, timers and the control socket after the normal game
-   shutdown and backup. `pzm install budget` archives the current units/drop-ins
-   and installs only the shared slice and placement/preflight drop-ins. It
+   shutdown and backup. `pzm install budget` installs only the shared slice and
+   placement/preflight drop-ins, refusing to run while a service is active. It
    reloads and checks the effective guards, without starting a game or running
    Steam. The `pz-maintenance.service` drop-in also adds the reboot fallback
    (`ExecStopPost`, see ARCHITECTURE.md): re-run the command after an update
    that changes it. Exception (decision 370): a refused shared-memory budget
    means no maintenance and no machine reboot, only the fixed journal line
    (see ARCHITECTURE.md). Preserve CPU/priority customizations; remove an old override that
-   resets ExecStartPre only after archival and review of its successor.
+   resets ExecStartPre only after review of its successor.
 4. Start once. The blocking preflight requires the actual shared parent20G,
    swap0 and a coherent16G heap. Read back pz.slice kernel limits and the
    cgroup of game, logger and bot, not only the template. Verify GC initialization,
@@ -359,7 +359,7 @@ agréger deux gestionnaires. Un `.env` qui désigne deux comptes différents
 (`PZ_USER`, `PZ_GAME_USER`, `PZ_MANAGER_USER`) est refusé avant toute modification.
 
 Pour une installation existante, `pzm install budget` pose uniquement le parent
-et les drop-ins de placement/garde après archivage privé et arrêt de tous les
+et les drop-ins de placement/garde après l'arrêt de tous les
 services PZ. Le drop-in de `pz-maintenance.service` ajoute aussi le redémarrage
 machine de secours (`ExecStopPost`), sauf budget mémoire partagée refusé :
 ni maintenance ni redémarrage, ligne fixe au journal (décision 370).
