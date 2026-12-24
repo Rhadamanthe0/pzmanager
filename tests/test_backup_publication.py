@@ -308,7 +308,7 @@ os.execv('/bin/rm',['/bin/rm',*sys.argv[1:]])
                 with self.subTest(encrypted=encrypted,failure=failure):
                     for path in self.sync.iterdir():path.unlink()
                     self.events.unlink(missing_ok=True)
-                    previous=self.sync/'2001-01-01_00-00.zip';previous.write_bytes(b'previous-recovery')
+                    previous=self.sync/'2001-01-01_00-00-00-100.zip';previous.write_bytes(b'previous-recovery')
                     env=dict(self.env,AGE_RECIPIENT='fixture' if encrypted else '',OFFSITE_BACKUP_COUNT='1',FIXTURE_SYNC_FAIL=failure)
                     result=subprocess.run(['bash',str(self.scripts/'backup/fullBackup.sh')],env=env,capture_output=True,text=True,timeout=10)
                     events=[json.loads(line) for line in self.events.read_text().splitlines()]

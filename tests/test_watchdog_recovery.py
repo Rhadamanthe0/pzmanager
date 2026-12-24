@@ -13,7 +13,7 @@ class WatchdogRecovery(unittest.TestCase):
    bin=base/'bin';bin.mkdir();calls=base/'calls';calls.touch();status=base/'state';status.write_text('active')
    write_busctl(bin,repo/'data/scripts/internal/startServer.sh','zomboid.service')
    inv='a'*32
-   (state/'stallwatch.state').write_text(f'123 42 1999 0 {inv} 123 1000000\n')
+   (state/'stallwatch.state').write_text(f'123 42 1999 0 {inv}\n')
    (repo/'.env').write_text('PZ_PROMETHEUS_PORT=1\nDISCORD_WEBHOOK=\nDISCORD_ADMIN_WEBHOOK=\n')
    def command(name,text):
     p=bin/name;p.write_text(text);p.chmod(0o700)
@@ -28,15 +28,12 @@ if 'kill' in args:
  p.write_text('inactive' if os.environ['REPRO_MODE']=='inactive' else 'failed');sys.exit(0)
 if 'start' in args:p.write_text('active');sys.exit(0)
 if state!='active' and os.environ['REPRO_MODE']=='bus-fails':sys.exit(1)
-fields=dict(LoadState='loaded',ActiveState=state,SubState='running' if state=='active' else 'failed',Result='success' if state=='active' else 'signal',MainPID='123' if state=='active' else '0',ControlPID='0',InvocationID='a'*32,ControlGroup='/user.slice/user-1005.slice/user@1005.service/pz.slice/zomboid.service',ActiveEnterTimestampMonotonic='1000000',ActiveEnterTimestamp='2026-10-25 06:00:00 UTC')
+fields=dict(LoadState='loaded',ActiveState=state,SubState='running' if state=='active' else 'failed',Result='success' if state=='active' else 'signal',MainPID='123' if state=='active' else '0',ControlPID='0',InvocationID='a'*32,ControlGroup='/user.slice/user-1005.slice/user@1005.service/pz.slice/zomboid.service')
 mode=os.environ['REPRO_MODE']
-if mode.startswith('fallback'):fields['InvocationID']=''
 if state!='active':
  if mode=='alive':fields['MainPID']='123'
  if mode=='control':fields['ControlPID']='55'
  if mode=='unloaded':fields['LoadState']='not-found'
- if mode=='fallback-changed':fields['ActiveEnterTimestampMonotonic']='2000000'
- if mode=='fallback-unknown':fields['ActiveEnterTimestampMonotonic']='0'
  if mode=='delayed':
   wait=Path(os.environ['REPRO_COUNT']+'-wait');n=int(wait.read_text())+1 if wait.exists() else 1;wait.write_text(str(n))
   if n<3:fields['MainPID']='123'
@@ -66,7 +63,7 @@ print('"main" #1 prio=5 cpu=%d.00ms elapsed=%d.00s tid=0x2 nid=0x2 runnable [0x0
    p=subprocess.run(['bash',str(repo/'data/scripts/internal/watchServerStall.sh')],env=env,text=True,capture_output=True,timeout=20)
    return p,status.read_text(),calls.read_text()
  def test_killed_failed_and_inactive_services_start_through_real_dispatcher(self):
-  for mode in ('failed','inactive','delayed','fallback'):
+  for mode in ('failed','inactive','delayed'):
    with self.subTest(mode=mode):
     result,state,calls=self.run_recovery(mode)
     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -74,7 +71,7 @@ print('"main" #1 prio=5 cpu=%d.00ms elapsed=%d.00s tid=0x2 nid=0x2 runnable [0x0
     self.assertTrue(any("'start'" in line for line in calls.splitlines()),calls)
     self.assertFalse(any("'stop'" in line or "'restart'" in line for line in calls.splitlines()),calls)
  def test_unproven_kill_or_stop_or_replaced_identity_never_starts(self):
-  for mode in ('kill-fails','alive','control','bus-fails','new-invocation','unloaded','fallback-changed','fallback-unknown'):
+  for mode in ('kill-fails','alive','control','bus-fails','new-invocation','unloaded'):
    with self.subTest(mode=mode):
     result,state,calls=self.run_recovery(mode)
     self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)

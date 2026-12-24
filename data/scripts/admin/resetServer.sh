@@ -181,8 +181,7 @@ restore_configs() {
     mkdir -p "${STAGING_DIR}/Server" "${STAGING_DIR}/mods"
 
     if [[ ! -d "${PZ_SOURCE_DIR}/Server" ]]; then
-        rollback_live || true
-        die "Pas de répertoire Server dans l'ancien monde — live restauré, rien n'est réinitialisé."
+        die "Pas de répertoire Server dans l'ancien monde — rien n'est réinitialisé, le monde actuel est intact."
     fi
 
     # Vérifier que les fichiers critiques existent AVANT de copier
@@ -200,8 +199,7 @@ restore_configs() {
         done
         echo ""
         echo "Copiez-les depuis un backup (${BACKUP_DIR}/latest/Server/) puis relancez."
-        rollback_live || true
-        die "Annulé — live restauré, rien n'est réinitialisé."
+        die "Annulé — rien n'est réinitialisé, le monde actuel est intact."
     fi
 
     for f in "${CONFIG_FILES[@]}"; do
@@ -264,7 +262,6 @@ generate_world() {
         fi
         if (( waited > early_grace )) && ! python3 "${SCRIPT_DIR}/../lib/reset_generator.py" running \
             --metadata "$GENERATOR_METADATA" -cachedir="$cachedir" --pid "$GENERATOR_PID"; then
-            rollback_live || true
             die "Le serveur s'est arrêté de manière inattendue"
         fi
         sleep "$poll_interval"
@@ -274,8 +271,7 @@ generate_world() {
 
     if [[ $waited -ge $max_wait ]]; then
         kill_generator_exact
-        rollback_live || true
-        die "Timeout: monde non généré après ${max_wait}s"
+        die "Timeout: monde non généré après ${max_wait}s — staging conservé, monde actuel intact."
     fi
 
     # Phase 2: attendre que l'admin soit créé en DB (sinon le serveur demandera le mdp au prochain start)

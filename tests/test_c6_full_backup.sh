@@ -5,7 +5,7 @@
 #   (0) câblage statique : umask 077, chmod 600 + vérif, nom unique
 #       secondes+pid, latest épinglé (readlink -f + re-lecture stable),
 #       acquire_world_lock, validation unzip -t avant publish, rotation
-#       après publish seule, purge dossiers legacy opt-in (PZ_PURGE_LEGACY).
+#       après publish seule.
 #   (1) monde absent (pas de latest) -> die, aucun ZIP.
 #   (2) latest invalide (répertoire réel / cible vide sans Saves-db-Server /
 #       lien cassé) -> die, aucun ZIP.
@@ -16,8 +16,8 @@
 #       pas de rotation, pas de .partial résiduel.
 #   (7) rotation après échec : anciens ZIP intacts (aucun bon backup
 #       supprimé par un run en échec).
-#   (8) dossiers legacy : conservés par défaut, purgés seulement si
-#       PZ_PURGE_LEGACY=1.
+#   (8) ancien format (ZIP minute et dossiers datés) : jamais comptés
+#       ni purgés par ce workflow.
 #
 # Preuves : vrai script fullBackup.sh, vrais flock/mv/chmod/stat, zip/unzip
 # émulés par PATH via python zipfile (format ZIP réel, validation réelle ;
@@ -217,7 +217,7 @@ fresh_case() {
     export WHITELIST_LEDGER="${datadir}/whitelistLedger.csv"
     echo "u;1;2026-01-01 00:00:00" > "$WHITELIST_LEDGER"
     export BACKUP_DIR="$BKP" BACKUP_LATEST_LINK="$BKP/latest" SYNC_BACKUPS_DIR="$SYNC"
-    export PZ_USER="pzuser" OFFSITE_BACKUP_COUNT=7 PZ_PURGE_LEGACY=0
+    export PZ_USER="pzuser" OFFSITE_BACKUP_COUNT=7
     unset MOCK_ZIP_CORRUPT MOCK_ZIP_CHANGE_LATEST MOCK_ZIP_CHANGE_TARGET
     : > "${SANDBOX}/sudo.log"
 }
@@ -251,15 +251,6 @@ grep -q 'acquire_world_lock' "$SCRIPT" \
 grep -q '%Y-%m-%d_%H-%M-%S' "$SCRIPT" && grep -q '\-\$\$' "$SCRIPT" \
     && ok "nom unique secondes+pid" \
     || ko "nom unique secondes+pid absent"
-grep -q 'PZ_PURGE_LEGACY' "$SCRIPT" \
-    && ok "purge dossiers legacy opt-in (PZ_PURGE_LEGACY)" \
-    || ko "PZ_PURGE_LEGACY absent"
-if grep -A6 'PZ_PURGE_LEGACY' "$SCRIPT" | grep -q 'return 0'; then
-    ok "legacy conservé par défaut (retour avant purge)"
-else
-    ko "garde legacy par défaut absente"
-fi
-
 # --- (1) monde absent -----------------------------------------------------------
 echo "== (1) monde absent =="
 fresh_case absent
@@ -407,32 +398,35 @@ unset MOCK_ZIP_CORRUPT
 now_list="$(find "$SYNC" -maxdepth 1 -type f -name '*.zip' | sort)"
 [[ "$good_list" == "$now_list" ]] && ok "ZIP corrompu : anciens ZIP intacts" || { ko "ZIP corrompu : anciens ZIP altérés"; show_out; }
 
-# --- (8) dossiers legacy ----------------------------------------------------------------------
-echo "== (8) legacy =="
+# --- (8) ancien format : ni compté ni purgé --------------------------------------
+echo "== (8) ancien format =="
 fresh_case legacy
 mkdir -p "$SYNC/2026-01-01_00-00"
 echo legacy > "$SYNC/2026-01-01_00-00/keep.txt"
-export PZ_PURGE_LEGACY=0 OFFSITE_BACKUP_COUNT=7
+echo minute > "$SYNC/2026-01-01_00-00.zip"
+for i in 01 02 03 04 05 06 07 08; do
+    echo "pid$i" > "$SYNC/2026-01-01_00-00-${i}-100.zip"
+done
+export OFFSITE_BACKUP_COUNT=7
 if run_backup; then
-    ok "legacy défaut : run OK"
+    ok "ancien format : run OK"
 else
-    ko "legacy défaut : échec"; show_out
+    ko "ancien format : échec"; show_out
 fi
 if [[ -f "$SYNC/2026-01-01_00-00/keep.txt" ]]; then
-    ok "legacy défaut : dossier conservé"
+    ok "ancien format : dossier conservé (jamais purgé)"
 else
-    ko "legacy défaut : dossier supprimé à tort"
+    ko "ancien format : dossier supprimé à tort"
 fi
-export PZ_PURGE_LEGACY=1
-if run_backup; then
-    ok "legacy opt-in : run OK"
+if [[ -f "$SYNC/2026-01-01_00-00.zip" ]]; then
+    ok "ancien format : ZIP minute conservé (hors rotation)"
 else
-    ko "legacy opt-in : échec"; show_out
+    ko "ancien format : ZIP minute supprimé à tort"
 fi
-if [[ ! -e "$SYNC/2026-01-01_00-00" ]]; then
-    ok "legacy opt-in : dossier purgé"
+if [[ ! -e "$SYNC/2026-01-01_00-00-01-100.zip" && ! -e "$SYNC/2026-01-01_00-00-02-100.zip" ]]; then
+    ok "ancien format : rotation des ZIP secondes+pid appliquée (7 conservés)"
 else
-    ko "legacy opt-in : dossier conservé à tort"
+    ko "ancien format : rotation secondes+pid inattendue"
 fi
 
 # --- Bilan -------------------------------------------------------------------------

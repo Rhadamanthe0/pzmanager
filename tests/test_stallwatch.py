@@ -47,6 +47,7 @@ if "json" in sys.argv:print(json.dumps({"__REALTIME_TIMESTAMP":stamp+"000000","M
 else:print(stamp+".000 host prog: "+message)
 ' "$@"''',
             'curl': "echo 'game{parameter=\"players\"} 1'",
+            'systemctl': "#!/bin/sh\ncase \" $* \" in *InvocationID*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;; *MainPID*) echo 123;; esac",
         }.items():
             command = commands / name
             command.write_text('#!/bin/sh\n' + body + '\n')
@@ -66,8 +67,8 @@ else:print(stamp+".000 host prog: "+message)
         self.identity = self.root / 'invocation'
         self.identity.write_text('a' * 32)
         for name, source in {
-            'systemctl': "#!/usr/bin/python3\nimport os,pathlib,sys\nroot=pathlib.Path(os.environ['TEST_ROOT']); args=sys.argv[1:]\nif 'kill' in args: (root/'killed').touch()\nelif 'show' in args and '--value' not in args:\n print('LoadState=loaded\\nActiveState=failed\\nMainPID=0\\nControlPID=0\\nInvocationID='+(root/'invocation').read_text()+'\\nActiveEnterTimestampMonotonic=1000')\nelif 'InvocationID' in args: print((root/'invocation').read_text())\nelif 'MainPID' in args: print('123')\nelif 'ActiveEnterTimestampMonotonic' in args: print('1000')\n",
-            'jcmd': '#!/usr/bin/python3\nimport os,pathlib\nroot=pathlib.Path(os.environ[\'TEST_ROOT\']); path=root/\'dump-count\'\nn=int(path.read_text())+1 if path.exists() else 1; path.write_text(str(n))\nif os.environ.get(\'TEST_CHANGE_ID\'): (root/\'invocation\').write_text(\'b\'*32)\nprint(\'"main" cpu=\'+str(n*10000)+\'ms elapsed=\'+str(n*10)+\'s runnable\')\n',
+            'systemctl': "#!/usr/bin/python3\nimport os,pathlib,sys\nroot=pathlib.Path(os.environ['TEST_ROOT']); args=sys.argv[1:]\nif 'kill' in args: (root/'killed').touch()\nelif 'show' in args and '--value' not in args:\n print('LoadState=loaded\\nActiveState=failed\\nMainPID=0\\nControlPID=0\\nInvocationID='+(root/'invocation').read_text())\nelif 'InvocationID' in args: print((root/'invocation').read_text())\nelif 'MainPID' in args: print('123')\n\n",
+            'jcmd': '#!/usr/bin/python3\nimport os,pathlib\nroot=pathlib.Path(os.environ[\'TEST_ROOT\']); path=root/\'dump-count\'\nn=int(path.read_text())+1 if path.exists() else 1; path.write_text(str(n))\nv=os.environ.get(\'TEST_CHANGE_ID\');(root/\'invocation\').write_text(\'\' if v==\'empty\' else \'b\'*32) if v else None\nprint(\'"main" cpu=\'+str(n*10000)+\'ms elapsed=\'+str(n*10)+\'s runnable\')\n',
             'top': '#!/bin/sh\nexit 0\n',
             'sleep': '#!/bin/sh\nexit 0\n',
         }.items():
@@ -78,7 +79,7 @@ else:print(stamp+".000 host prog: "+message)
         pzm.write_text('#!/bin/sh\necho restart > "$TEST_ROOT/restarted"\n')
         pzm.chmod(0o700)
         state = self.state_dir / 'stallwatch.state'
-        state.write_text('123 42 1999 0 ' + 'a' * 32 + ' 123 1000\n')
+        state.write_text('123 42 1999 0 ' + 'a' * 32 + '\n')
         return state
 
     def admin_notification_route(self,conclusive):
@@ -157,57 +158,31 @@ else:print(stamp+".000 host prog: "+message)
         self.env['TEST_CHANGE_ID'] = '1'
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('invocation changée', result.stdout)
+        self.assertIn('invocation absente ou changée', result.stdout)
         self.assertFalse((self.root / 'killed').exists())
 
-    def test_partial_identity_is_rejected_before_signal_and_positive_fallback_survives(self):
-        modes={
-            'nominal':True,'iid-stable-enter-missing':True,'replaced-visible':False,
-            'replaced-hidden':False,'fallback-positive':True,'fallback-zero':False,
-            'fallback-source-switch':False,'fallback-pid-zero':False,
-            'fallback-pid-missing':False,'fallback-initial-enter-missing':False,
-            'fallback-epoch-positive':True,
-        }
-        for mode,allowed in modes.items():
+    def test_missing_invocation_never_concludes_and_stable_invocation_kills(self):
+        for mode, allowed in {'stable':True,'missing-at-start':False,
+                              'missing-after-capture':False}.items():
             with self.subTest(mode=mode):
                 case=StallwatchTests();case.setUp()
                 try:
                     state=case.prepare_restart()
-                    bus=case.commands/'systemctl'
-                    bus.write_text('''#!/usr/bin/python3
-import os,sys
-from pathlib import Path
-root=Path(os.environ['TEST_ROOT']);args=sys.argv[1:]
-mode=os.environ['TEST_IDENTITY_MODE'];captured=(root/'dump-count').exists()
-actual=(root/'invocation').read_text()
-if 'kill' in args:(root/'killed').touch();sys.exit(0)
-def iid():
- if mode.startswith('fallback-') or mode=='replaced-hidden' and captured:return ''
- return actual
-def mono():
- if mode=='fallback-zero':return '0'
- if mode=='fallback-epoch-positive':return ''
- if mode=='fallback-initial-enter-missing' and not captured:return ''
- if captured and mode in ('replaced-hidden','iid-stable-enter-missing','fallback-source-switch'):return ''
- return '1000'
-def epoch():
- return '1970-01-01 00:16:40 UTC' if mode=='fallback-epoch-positive' or mode=='fallback-source-switch' and captured else ''
-if 'show' in args and '--value' not in args:
- fields=dict(LoadState='loaded',ActiveState='failed',MainPID='0',ControlPID='0',InvocationID='' if mode.startswith('fallback-') else actual,ActiveEnterTimestampMonotonic='1000' if mode in ('replaced-hidden','iid-stable-enter-missing') else mono(),ActiveEnterTimestamp=epoch())
- for key,value in fields.items():print(key+'='+value)
-elif 'InvocationID' in args:print(iid())
-elif 'MainPID' in args:print('0' if mode=='fallback-pid-zero' else '' if mode=='fallback-pid-missing' and captured else '123')
-elif 'ActiveEnterTimestampMonotonic' in args:print(mono())
-elif 'ActiveEnterTimestamp' in args:print(epoch())
-''')
-                    case.env['TEST_IDENTITY_MODE']=mode
-                    if mode.startswith('replaced-'):case.env['TEST_CHANGE_ID']='1'
+                    if mode=='missing-at-start':
+                        (case.root/'invocation').write_text('')
+                    if mode=='missing-after-capture':
+                        case.env['TEST_CHANGE_ID']='empty'
                     result=case.run_watch()
-                    self.assertEqual((case.root/'dump-count').read_text(),'3')
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    if mode=='missing-at-start':
+                        self.assertIn('InvocationID indisponible',result.stdout)
+                        self.assertFalse((case.root/'dump-count').exists())
+                    else:
+                        self.assertEqual((case.root/'dump-count').read_text(),'3')
                     self.assertEqual((case.root/'killed').exists(),allowed,result.stdout+result.stderr)
                     self.assertEqual((case.root/'restarted').exists(),allowed,result.stdout+result.stderr)
-                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                    if not allowed:
+                    if not allowed and mode=='missing-after-capture':
+                        self.assertIn('abandon du SIGKILL',result.stdout)
                         self.assertEqual(state.read_text().split()[3],'0')
                 finally:case.doCleanups()
 
@@ -254,7 +229,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
         self.env.update(TEST_STAMP='2002',TEST_CHANGE_ID='1')
         result=self.run_watch()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('invocation changée',result.stdout)
+        self.assertIn('invocation absente ou changée',result.stdout)
         self.assertEqual((self.root/'dump-count').read_text(),'6')
         self.assertEqual((self.root/'kill-count').read_text(),'1')
         self.assertFalse((self.root/'killed').exists())
@@ -277,7 +252,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(marker.exists())
-        self.assertEqual(state.read_text(), '123 42 2000 0 - 0 0\n')
+        self.assertEqual(state.read_text(), '123 42 2000 0 ' + 'a' * 32 + '\n')
 
     def test_untrusted_cooldown_is_not_evaluated(self):
         marker = self.root / 'executed'
@@ -291,7 +266,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
         state.write_text('123 42 1999 08 - 0 0\n')
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(state.read_text(), '123 42 2000 9 - 0 0\n')
+        self.assertEqual(state.read_text(), '123 42 2000 9 ' + 'a' * 32 + '\n')
         state.unlink()
         self.assertEqual(self.run_watch().returncode, 0)
         self.assertEqual(state.stat().st_mode & 0o777, 0o600)
@@ -302,7 +277,7 @@ elif 'ActiveEnterTimestamp' in args:print(epoch())
         state.write_text('123 0 1999 99 - 0 0\n')
         result = self.run_watch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(state.read_text(), '123 0 2000 0 - 0 0\n')
+        self.assertEqual(state.read_text(), '123 0 2000 0 ' + 'a' * 32 + '\n')
 
     def test_unproven_readiness_refuses_shutdown(self):
         # Extract only the function into a scratch shell: no production setup.

@@ -90,38 +90,27 @@ write_cooldown() {
 # Entre le diagnostic (frame figée) et le SIGKILL s'écoulent ~20 s de captures
 # (3 x jcmd + sleep). Un restart entre-temps (manuel, systemd, crash) recycle
 # le PID : tuer sans revérifier frapperait le NOUVEAU serveur, sain. On capture
-# donc l'identité systemd de l'invocation diagnostiquée (InvocationID + MainPID
-# + ActiveEnterTimestampMonotonic, avec repli epoch de ActiveEnterTimestamp) dans
-# le STATE_FILE, et on la re-vérifie juste avant le SIGKILL sous verrou monde
-# --try. Si elle a changé -> abandon (reset state, exit 0).
-# InvocationID vide (service non démarré, bus partiel) -> repli PID+ActiveEnter.
+# donc l'identité systemd de l'invocation diagnostiquée (InvocationID +
+# MainPID) dans le STATE_FILE, et on la re-vérifie juste avant le SIGKILL sous
+# verrou monde --try. Si elle a changé -> abandon (reset state, exit 0).
+# InvocationID absente ou illisible (service non démarré, bus partiel) ->
+# aucune conclusion : le passage s'arrête sans capture ni relance.
 read_service_identity() {
-    REQ_INVOCATION=""; REQ_MAINPID=""; REQ_ACTIVE_ENTER=""; REQ_ACTIVE_ENTER_SOURCE=""
+    REQ_INVOCATION=""; REQ_MAINPID=""
     local svc="${PZ_SERVICE_NAME:-zomboid.service}" v
     v="$(systemctl --user show -p InvocationID --value "$svc" 2>/dev/null || true)"
     [[ "$v" =~ ^[0-9a-fA-F]{32}$ ]] && REQ_INVOCATION="$v"
     v="$(systemctl --user show -p MainPID --value "$svc" 2>/dev/null || true)"
     [[ "$v" =~ ^[0-9]{1,18}$ ]] && REQ_MAINPID="$v"
-    v="$(systemctl --user show -p ActiveEnterTimestampMonotonic --value "$svc" 2>/dev/null || true)"
-    if [[ "$v" =~ ^[0-9]{1,20}$ ]]; then
-        REQ_ACTIVE_ENTER="$v"
-        REQ_ACTIVE_ENTER_SOURCE=monotonic
-    else
-        v="$(systemctl --user show -p ActiveEnterTimestamp --value "$svc" 2>/dev/null || true)"
-        [[ -n "$v" ]] && v="$(date -d "$v" +%s 2>/dev/null || true)"
-        if [[ "${v:-}" =~ ^[0-9]{1,18}$ ]]; then
-            REQ_ACTIVE_ENTER="$v"; REQ_ACTIVE_ENTER_SOURCE=epoch
-        fi
-    fi
-    return 0  # identité partielle/vide = repli, jamais une erreur fatale
+    return 0  # identité incomplète = aucune conclusion, jamais une erreur fatale
 }
 
-# Écriture unique du STATE_FILE (7 champs) :
-# pid frame stamp strikes invocation mainpid activeEnter.
-# Inconnu -> "-" (invocation) / "0" (numériques) : format fixe et borné.
+# Écriture unique du STATE_FILE (5 champs) :
+# pid frame stamp strikes invocation.
+# Invocation inconnue -> "-" : format fixe et borné.
 write_state() {
-    printf '%s %s %s %s %s %s %s\n' "$1" "$2" "$3" "$4" \
-        "${REQ_INVOCATION:--}" "${REQ_MAINPID:-0}" "${REQ_ACTIVE_ENTER:-0}" > "$STATE_FILE"
+    printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" \
+        "${REQ_INVOCATION:--}" > "$STATE_FILE"
 }
 
 # Les captures sont désormais conservées (voir le verdict NON CONCLUANT plus
@@ -150,7 +139,10 @@ pid="$(python3 "${SCRIPT_DIR}/../lib/service_process.py" "${PZ_SERVICE_NAME:-zom
 
 # Identité de l'invocation courante : sert à tous les write_state de ce passage
 # (diagnostic) ; le pré-SIGKILL la relira pour détecter un restart entre-temps.
+# Sans InvocationID, rien ne prouve que le gel diagnostiqué appartient encore
+# au démarrage courant : aucune conclusion, aucune capture, aucune relance.
 read_service_identity
+[[ -n "$REQ_INVOCATION" ]] || { log "stallwatch: InvocationID indisponible — aucune conclusion."; exit 0; }
 
 # SIGNAL DE PROGRESSION : le COMPTEUR DE FRAMES du log de jeu, pas les octets
 # réseau.
@@ -241,18 +233,19 @@ if (( clients == 0 )); then
     exit 0
 fi
 
-prev_pid=""; prev_frame=""; prev_stamp=""; strikes=0; prev_inv="-"; prev_main="0"; prev_enter="0"
+prev_pid=""; prev_frame=""; prev_stamp=""; strikes=0; prev_inv="-"
 if [[ -f "$STATE_FILE" && ! -L "$STATE_FILE" ]]; then
-    read -r prev_pid prev_frame prev_stamp strikes prev_inv prev_main prev_enter < "$STATE_FILE" || true
+    # Le dernier champ absorbe les deux anciens champs d'un état antérieur à
+    # ce format : ils sont ignorés, jamais interprétés.
+    read -r prev_pid prev_frame prev_stamp strikes prev_inv _prev_rest < "$STATE_FILE" || true
     # Borner avant toute arithmétique ; 10# empêche l'interprétation octale.
     if [[ "$prev_pid" =~ ^[0-9]{1,18}$ && "$prev_frame" =~ ^[0-9]{1,18}$ &&
           "$prev_stamp" =~ ^[0-9]{1,18}$ && "$strikes" =~ ^[0-9]{1,9}$ &&
-          "$prev_inv" =~ ^([0-9a-fA-F]{32}|-)$ && "$prev_main" =~ ^[0-9]{1,20}$ &&
-          "$prev_enter" =~ ^[0-9]{1,20}$ ]]; then
+          "$prev_inv" =~ ^([0-9a-fA-F]{32}|-)$ ]]; then
         strikes=$((10#$strikes))
     else
         prev_pid=""; prev_frame=""; prev_stamp=""; strikes=0
-        prev_inv="-"; prev_main="0"; prev_enter="0"
+        prev_inv="-"
     fi
 fi
 
@@ -262,8 +255,7 @@ if [[ "$prev_pid" != "$pid" ]]; then
     exit 0
 fi
 # Même PID mais invocation différente (restart avec recyclage de PID) -> pareil.
-if [[ "$prev_inv" =~ ^[0-9a-fA-F]{32}$ && "$REQ_INVOCATION" =~ ^[0-9a-fA-F]{32}$ &&
-      "$prev_inv" != "$REQ_INVOCATION" ]]; then
+if [[ "$prev_inv" =~ ^[0-9a-fA-F]{32}$ && "$prev_inv" != "$REQ_INVOCATION" ]]; then
     log "stallwatch: redémarrage détecté entre deux passages (InvocationID changé) — réinitialisation, pas de conclusion."
     write_state "$pid" "$frame" "$stamp" 0
     exit 0
@@ -280,8 +272,7 @@ fi
 write_state "$pid" "$frame" "$stamp" "$strikes"
 # Identité diagnostiquée : le pré-SIGKILL la comparera au live (restart pendant
 # la capture de ~20 s). Ne pas la réécrire d'ici là.
-DIAG_INV="${REQ_INVOCATION}"; DIAG_MAIN="${REQ_MAINPID}"; DIAG_ENTER="${REQ_ACTIVE_ENTER}"
-DIAG_ENTER_SOURCE="$REQ_ACTIVE_ENTER_SOURCE"
+DIAG_INV="${REQ_INVOCATION}"; DIAG_MAIN="${REQ_MAINPID}"
 
 (( strikes >= STALL_SAMPLES )) || exit 0
 
@@ -433,31 +424,18 @@ fi
 log "stallwatch: SIGKILL immédiat (le quit ne peut pas aboutir sur un thread bloqué)."
 
 # C13 : revérifier sous WORLD l'identité diagnostiquée juste avant de tuer.
+# InvocationID absente d'un côté ou des deux, ou changée -> abandon : sans
+# cette preuve, tuer pourrait frapper un démarrage sain postérieur au gel.
 read_service_identity
-if [[ -n "$DIAG_INV" && -n "$REQ_INVOCATION" ]]; then
-    if [[ "$DIAG_INV" != "$REQ_INVOCATION" ]]; then
-        log "stallwatch: invocation changée depuis le diagnostic (${DIAG_INV} -> ${REQ_INVOCATION}) : restart entre-temps — abandon du SIGKILL."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
-    if [[ -n "$DIAG_MAIN" && -n "$REQ_MAINPID" && "$DIAG_MAIN" != "$REQ_MAINPID" ]]; then
-        log "stallwatch: PID principal changé depuis le diagnostic (${DIAG_MAIN} -> ${REQ_MAINPID}) — abandon du SIGKILL."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
-else
-    # InvocationID indisponible d'un côté ou des deux : repli PID+ActiveEnter.
-    if [[ ! "$DIAG_MAIN" =~ ^[0-9]*[1-9][0-9]*$ || "$DIAG_MAIN" != "$REQ_MAINPID" ]]; then
-        log "stallwatch: InvocationID indisponible, PID principal nul, changé ou illisible (diag '${DIAG_MAIN:-?}' -> live '${REQ_MAINPID:-?}') — abandon du SIGKILL."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
-    if [[ ! "$DIAG_ENTER" =~ ^[0-9]*[1-9][0-9]*$ || "$DIAG_ENTER" != "$REQ_ACTIVE_ENTER" ||
-          ! "$DIAG_ENTER_SOURCE" =~ ^(monotonic|epoch)$ || "$DIAG_ENTER_SOURCE" != "$REQ_ACTIVE_ENTER_SOURCE" ]]; then
-        log "stallwatch: InvocationID indisponible, ActiveEnter absent, nul, changé ou de source différente — abandon du SIGKILL."
-        write_state "$pid" "$frame" "$stamp" 0
-        exit 0
-    fi
+if [[ -z "$DIAG_INV" || -z "$REQ_INVOCATION" || "$DIAG_INV" != "$REQ_INVOCATION" ]]; then
+    log "stallwatch: invocation absente ou changée depuis le diagnostic (${DIAG_INV:-?} -> ${REQ_INVOCATION:-?}) : restart entre-temps ou identité perdue — abandon du SIGKILL."
+    write_state "$pid" "$frame" "$stamp" 0
+    exit 0
+fi
+if [[ -n "$DIAG_MAIN" && -n "$REQ_MAINPID" && "$DIAG_MAIN" != "$REQ_MAINPID" ]]; then
+    log "stallwatch: PID principal changé depuis le diagnostic (${DIAG_MAIN} -> ${REQ_MAINPID}) — abandon du SIGKILL."
+    write_state "$pid" "$frame" "$stamp" 0
+    exit 0
 fi
 if ! systemctl --user kill --signal=SIGKILL --kill-whom=all "${PZ_SERVICE_NAME}"; then
     log "stallwatch: SIGKILL refusé — aucun démarrage automatique."
@@ -472,11 +450,11 @@ stopped=false
 for _ in $(seq 30); do
     properties="$(systemctl --user show "${PZ_SERVICE_NAME}" \
         -p LoadState -p ActiveState -p MainPID -p ControlPID -p InvocationID \
-        -p ActiveEnterTimestampMonotonic -p ActiveEnterTimestamp --no-pager)" || {
+        --no-pager)" || {
         log "stallwatch: état post-SIGKILL illisible — aucun démarrage automatique."
         exit 1
     }
-    loaded=""; active=""; main=""; control=""; invocation=""; entered=""; entered_date=""
+    loaded=""; active=""; main=""; control=""; invocation=""
     while IFS='=' read -r key value; do
         case "$key" in
             LoadState) loaded="$value" ;;
@@ -484,20 +462,9 @@ for _ in $(seq 30); do
             MainPID) main="$value" ;;
             ControlPID) control="$value" ;;
             InvocationID) invocation="$value" ;;
-            ActiveEnterTimestampMonotonic) entered="$value" ;;
-            ActiveEnterTimestamp) entered_date="$value" ;;
         esac
     done <<< "$properties"
-    entered_source=monotonic
-    if [[ ! "$entered" =~ ^[0-9]{1,20}$ ]]; then
-        entered_source=epoch
-        [[ -n "$entered_date" ]] || { log "stallwatch: identité post-SIGKILL inconnue."; exit 1; }
-        entered="$(date -d "$entered_date" +%s 2>/dev/null || true)"
-    fi
-    if [[ "$loaded" != loaded ]] ||
-       { [[ -n "$DIAG_INV" ]] && [[ "$invocation" != "$DIAG_INV" ]]; } ||
-       { [[ -z "$DIAG_INV" ]] && [[ -n "$invocation" || -z "$DIAG_ENTER" || "$DIAG_ENTER" =~ ^0+$ ||
-           "$entered" != "$DIAG_ENTER" || "$entered_source" != "$DIAG_ENTER_SOURCE" ]]; }; then
+    if [[ "$loaded" != loaded || "$invocation" != "$DIAG_INV" ]]; then
         log "stallwatch: invocation post-SIGKILL remplacée ou non prouvée — aucun démarrage automatique."
         exit 1
     fi

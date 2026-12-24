@@ -109,7 +109,7 @@ Guild-scoped, so they appear almost instantly:
 /pzm whitelist remove-account <nom> [dry_run]
 /pzm whitelist rename-account <ancien> <nouveau> [dry_run]
 /pzm admin maintenance [delai] [reason] | reset [keep_config] [keep_whitelist]
-/pzm install system | zomboid | discord
+/pzm install discord
 /pzm rcon <commande>
 /pzm discord <message>
 /pzm help
@@ -279,8 +279,9 @@ above. Monitoring sends no console command.
 Each embed carries:
 
 - **Server** — service state, **online players** and uptime since the last
-  (re)start. The player count is derived by replaying the connect /
-  disconnect lines in `*_user.txt` (no RCON, no game load).
+  (re)start. The player count comes from the Prometheus exporter gauge
+  `game{parameter="players"}`; without the exporter or that gauge, no count
+  is shown.
 - **🧠 RAM de PZ** — cache-excluded cgroup memory
   (`memory.current - (memory.stat.file - memory.stat.shmem) -
   memory.stat.slab_reclaimable`) / the confirmed 20 GiB hard limit, with a
@@ -332,8 +333,8 @@ Notes:
   The only protection is the channel + role gate — **keep that role tight**.
 - No shell is ever spawned; arguments are passed as an argv list, so text like
   `; rm -rf ~` is handed to `pzm` as literal arguments and rejected.
-- `pzm install system` and `pzm install zomboid` need `sudo` and fail under the
-  bot service restrictions. `install discord` runs as the manager without sudo;
+- `pzm install system` and `pzm install zomboid` need `sudo` and are not offered
+  by the bot. `install discord` runs as the manager without sudo;
   installation and service changes are best performed from a terminal.
 - Every invocation is logged (who / which channel / which command / exit code)
   in the journal.

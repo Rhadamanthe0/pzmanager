@@ -10,8 +10,7 @@ acquire_serverctl_lock_or_die
 python3 "${SCRIPT_DIR}/../lib/jvm_memory_budget.py" check \
     "${PZ_INSTALL_DIR}/ProjectZomboid64.json" --planned-limit 20G
 python3 "${SCRIPT_DIR}/../lib/install_shared_budget.py" \
-    "${PZ_DATA_DIR}/setupTemplates" "${HOME}/.config/systemd/user" \
-    "${HOME}/.local/state/pzmanager"
+    "${PZ_DATA_DIR}/setupTemplates" "${HOME}/.config/systemd/user"
 systemctl --user daemon-reload
 # Le jeu et son préflight effectifs doivent partager le lanceur/configuration,
 # y compris quand des drop-ins locaux remplacent ExecStart/ExecStartPre.
@@ -26,7 +25,7 @@ except ValueError as error:
     raise SystemExit(1)
 NATIVE
 # Un drop-in local plus tardif peut vider ExecStartPre ; ne pas annoncer une
-# migration réussie si le garde effectif a disparu. L'archive reste disponible.
+# pose réussie si le garde effectif a disparu.
 for unit in zomboid.service zomboid_logger.service pz-discord-bot.service \
     pz-backup.service pz-maintenance.service pz-modcheck.service \
     pz-heapcheck.service pz-stallwatch.service pz-creation-date-init.service; do
@@ -36,14 +35,14 @@ for unit in zomboid.service zomboid_logger.service pz-discord-bot.service \
     pre="$(systemctl --user show "$unit" -p ExecStartPre --value)"
     if [[ "$unit" == zomboid.service ]]; then
         [[ "$pre" == *"startServer.sh --check"* || "$pre" == *"jvm_memory_budget.py check"* ]] \
-            || die "Préflight heap effectif absent après reload : $unit (archive conservée)."
+            || die "Préflight heap effectif absent après reload : $unit."
     elif [[ "$pre" != *"shared_memory_budget.py check"* ]]; then
-        die "Garde effectif absent après reload : $unit (archive conservée)."
+        die "Garde effectif absent après reload : $unit."
     fi
     [[ "$pre" != *"--planned-limit"* ]] || die "Validation hors service interdite dans ExecStartPre : $unit"
     if [[ "$unit" == pz-maintenance.service ]]; then
         [[ "$(systemctl --user show "$unit" -p ExecStopPost --value)" == *"maintenance_reboot_guard.sh"* ]] \
-            || die "Redémarrage de secours effectif absent après reload : $unit (archive conservée)."
+            || die "Redémarrage de secours effectif absent après reload : $unit."
     fi
 done
 echo 'Budget partagé installé ; aucun service démarré. Vérifier les cgroups après reprise planifiée.'

@@ -247,8 +247,6 @@ cleanup_old_backups() {
     # Rétention off-site par COMPTE (pas par jours) : ces ZIP complets sont
     # mirrorés par Syncthing. Le nom horodaté YYYY-MM-DD_HH-MM-SS-<pid> trie
     # chronologiquement en lexicographique -> sort -r = du plus récent au plus vieux.
-    # L'ancien format minute (YYYY-MM-DD_HH-MM.zip) reste compté pour purger
-    # l'historique existant.
     local keep="${OFFSITE_BACKUP_COUNT:-7}"
     log "Nettoyage off-site : conservation des ${keep} derniers ZIP..."
 
@@ -257,9 +255,7 @@ cleanup_old_backups() {
     local zips=()
     # C16 : les .age chiffrés suivent la même rotation que les ZIP clairs.
     mapfile -t zips < <(find "${SYNC_BACKUPS_DIR}" -mindepth 1 -maxdepth 1 -type f \
-        \( -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9].zip" \
-        -o -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.zip" \
-        -o -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9].zip.age" \
+        \( -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.zip" \
         -o -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.zip.age" \) | sort -r)
 
     local i
@@ -267,20 +263,6 @@ cleanup_old_backups() {
         rm -f -- "${zips[i]}"
         echo "  Supprimé (au-delà des ${keep}) : $(basename "${zips[i]}")"
     done
-
-    # C6 : les anciens backups au format DOSSIER (fullBackups/<ts>/) ne sont
-    # JAMAIS supprimés par ce workflow sauf opt-in explicite : une purge
-    # silencieuse ici détruisait un autre format de sauvegarde.
-    if [[ "${PZ_PURGE_LEGACY:-0}" != "1" ]]; then
-        return 0
-    fi
-    local d
-    while IFS= read -r d; do
-        [[ -n "$d" ]] || continue
-        rm -rf -- "$d"
-        echo "  Supprimé (ancien format dossier) : $(basename "$d")"
-    done < <(find "${SYNC_BACKUPS_DIR}" -mindepth 1 -maxdepth 1 -type d \
-        -name "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9]-[0-9][0-9]")
 }
 
 stage_config

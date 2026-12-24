@@ -19,7 +19,7 @@ Configuration lue depuis l'environnement (exporté par run-bot.sh via .env) :
   PZ_PROMETHEUS_PORT         Port de l'exporteur métriques interne de PZ (localhost) ;
                              source exacte des paquets/s du serveur de jeu (optionnel)
   PZ_MANAGER_DIR             Racine pzmanager (contient le dispatcher `pzm`)
-  PZ_SOURCE_DIR              Racine Zomboid (contient Logs/ ; comptage joueurs → monitoring)
+  PZ_SOURCE_DIR              Racine Zomboid (localisation de Server/<nom>.ini)
 
 Sécurité : chaque sous-commande construit un argv fixe passé à `pzm` via
 create_subprocess_exec (jamais shell=True). Aucune injection shell possible ;
@@ -80,9 +80,6 @@ ROLE_IDS = {
 DISCORD_MAX = 2000
 
 PZ_SOURCE_DIR = os.environ.get("PZ_SOURCE_DIR", "").rstrip("/")
-# Répertoire des logs PZ (Zomboid/Logs/<session>_*.txt, fichiers TOURNANTS) — lu par le
-# monitoring pour compter les joueurs connectés (voir _Tail / CONNECT_RE plus bas).
-PZ_LOGS_DIR = f"{PZ_SOURCE_DIR}/Logs" if PZ_SOURCE_DIR else ""
 
 # --- Monitoring serveur (télémétrie périodique) ------------------------------
 # Poste, toutes les MONITORING_INTERVAL secondes, un embed de santé du serveur
@@ -903,16 +900,6 @@ async def admin_reset(interaction: discord.Interaction, keep_config: bool = Fals
 
 
 # --- install ---
-@install_group.command(name="system", description="Configuration système initiale (échoue via le bot : sudo)")
-async def install_system(interaction: discord.Interaction):
-    await execute(interaction, ["install", "system"])
-
-
-@install_group.command(name="zomboid", description="Installer le serveur Project Zomboid (échoue via le bot : sudo)")
-async def install_zomboid(interaction: discord.Interaction):
-    await execute(interaction, ["install", "zomboid"])
-
-
 @install_group.command(name="discord", description="Installer/activer le bot Discord")
 async def install_discord(interaction: discord.Interaction):
     await execute(interaction, ["install", "discord"])
@@ -961,82 +948,6 @@ async def pzm_help(interaction: discord.Interaction):
 
 
 tree.add_command(pzm_group)
-
-
-# --- Lecture des logs PZ (tail de session) -----------------------------------
-# Le monitoring compte les joueurs connectés en rejouant Zomboid/Logs/<session>_user.txt
-# (fichier TOURNANT, recréé à chaque session ; absent de journald) : lignes connect /
-# disconnect ci-dessous, via la classe _Tail (rotation, troncature, ligne partielle).
-CONNECT_RE = re.compile(r'(?P<sid>\d{17}) "(?P<user>.+?)" fully connected \(')
-DISCONNECT_RE = re.compile(r'(?P<sid>\d{17}) "(?P<user>.+?)" disconnected player \(')
-
-
-class _Tail:
-    """Suit un fichier de log tournant (glob), en gérant rotation de session,
-    troncature et reliquat de ligne partielle. read() renvoie les lignes complètes
-    lues depuis le dernier appel, et expose le fichier courant via `path`.
-
-    Le drapeau `emit` d'autrefois (sauter l'historique au premier read) servait au
-    death-watcher, retiré en août 2026 ; l'unique appelant restant — le comptage de
-    joueurs — le jetait. Supprimé avec `_initialized`."""
-
-    def __init__(self, pattern: str):
-        self._pattern = pattern
-        self._path: Optional[str] = None
-        self._offset = 0
-        self._buffer = b""
-        self.available = False
-
-    @property
-    def path(self) -> Optional[str]:
-        """Fichier actuellement suivi (None tant qu'aucun read n'a abouti)."""
-        return self._path
-
-    def _newest(self) -> Optional[str]:
-        try:
-            files = glob.glob(self._pattern)
-            return max(files, key=os.path.getmtime) if files else None
-        except OSError:
-            return None
-
-    def _decode(self, data: bytes) -> list[str]:
-        *lines, self._buffer = (self._buffer + data).split(b"\n")
-        return [ln.decode("utf-8", "replace") for ln in lines]
-
-    def read(self) -> list[str]:
-        self.available = False
-        newest = self._newest()
-        if newest is None:
-            self._path = None
-            return []
-        if newest != self._path:               # boot ou rotation -> relire tout
-            self._path, self._buffer = newest, b""
-            try:
-                with open(newest, "rb") as f:
-                    data = f.read()
-            except OSError:
-                self._path = None
-                return []
-            self.available = True
-            self._offset = len(data)
-            return self._decode(data)
-        try:
-            fsize = os.path.getsize(self._path)
-        except OSError:
-            self._path = None
-            return []
-        if fsize < self._offset:               # tronqué/remplacé en place
-            self._offset, self._buffer = 0, b""
-        try:
-            with open(self._path, "rb") as f:
-                f.seek(self._offset)
-                data = f.read()
-        except OSError:
-            self._path = None
-            return []
-        self.available = True
-        self._offset += len(data)
-        return self._decode(data)
 
 
 # --- Monitoring : collecte des métriques -------------------------------------
@@ -1375,7 +1286,8 @@ def _prom_snapshot():
     """Lit l'exporteur Prometheus interne de PZ (localhost). Retourne les compteurs
     CUMULÉS paquets/octets (histogrammes packet_send/receive_bytes, sommés sur TOUS
     les clients et types de paquets -> à dériver par delta) plus des jauges
-    instantanées (fps serveur, perte de paquets, VOIP). None si non exposé/injoignable."""
+    instantanées (nombre de joueurs, fps serveur, perte de paquets, VOIP).
+    None si non exposé/injoignable ; jauge absente -> valeur None, jamais 0 inventé."""
     if not PROMETHEUS_URL:
         return None
     try:
@@ -1384,6 +1296,7 @@ def _prom_snapshot():
     except Exception:
         return None
     out = {"send_c": None, "recv_c": None, "send_b": None, "recv_b": None,
+           "players": None,
            "fps": None, "ploss": None, "voip_s": None, "voip_r": None,
            # compteur reçu CUMULÉ par client : MaxPacketsPerSecond est un anti-flood
            # PAR CLIENT sur l'ENTRANT (PacketsCache.isLimitExceeded) -> on suit chaque
@@ -1407,6 +1320,8 @@ def _prom_snapshot():
             out["recv_by_client"][cl] = out["recv_by_client"].get(cl, 0.0) + v
         elif line.startswith("packet_receive_bytes_sum"):
             out["recv_b"] = (out["recv_b"] or 0.0) + value
+        elif line.startswith('game{parameter="players"}'):
+            out["players"] = int(value)
         elif line.startswith('performance{parameter="fps"}'):
             # B42 : ce compteur au nom historique fps expose la période du tick
             # en ms (PerformanceStatistic), pas sa fréquence.
@@ -1427,8 +1342,7 @@ def collect_stats(prev: dict) -> dict:
     now = time.monotonic()
     s = jvm_status(PZ_SERVICE_NAME)
     if prev.get("invocation") != s["invocation"]:
-        for key in ("jif", "prom_ctr", "prom_ts", "prom_rbc",
-                    "user_tail", "online", "user_path"):
+        for key in ("jif", "prom_ctr", "prom_ts", "prom_rbc"):
             prev.pop(key, None)
     prev["invocation"] = s["invocation"]
     s["mem"] = _meminfo()
@@ -1436,7 +1350,6 @@ def collect_stats(prev: dict) -> dict:
     s["rss_kb"], s["hwm_kb"], s["pswap_kb"] = st.get("VmRSS"), st.get("VmHWM"), st.get("VmSwap")
     s.update(_service_memory())
     s["uptime"] = _proc_uptime_seconds(s["pid"]) if s["pid"] else None
-    boot = time.time() - s["uptime"] if s["uptime"] is not None else None
     s["cpu_pct"] = None
     if s["pid"]:
         jif = _proc_cpu_jiffies(s["pid"])
@@ -1470,13 +1383,6 @@ def collect_stats(prev: dict) -> dict:
         s["disk"] = None
     s["heapdump"] = _recent_heapdump()
     s["players"] = None
-    if s["service_state"] == "inactive":
-        for key in ("user_tail", "online", "user_path"):
-            prev.pop(key, None)
-        s["players"] = 0
-    elif (s["service_state"] == "active" and s["invocation"]
-          and s["uptime"] is not None and 0 <= s["uptime"] < float("inf")):
-        s["players"] = _online_players(prev, since=boot)
     # Débit réseau sur l'interface de la route par défaut (delta entre cycles).
     # C'est le REPLI : PZ expose ses propres compteurs via son exporteur Prometheus
     # (lu plus bas, et préféré par l'embed) ; le NIC ne sert que si l'exporteur
@@ -1504,6 +1410,7 @@ def collect_stats(prev: dict) -> dict:
     s["srv_fps"] = s["packet_loss"] = s["voip_sent"] = s["voip_recv"] = None
     ps = _prom_snapshot()
     if ps:
+        s["players"] = ps.get("players")
         s["srv_fps"], s["packet_loss"] = ps["fps"], ps["ploss"]
         s["voip_sent"], s["voip_recv"] = ps["voip_s"], ps["voip_r"]
         pp, ppts = prev.get("prom_ctr"), prev.get("prom_ts")
@@ -1539,55 +1446,6 @@ def collect_stats(prev: dict) -> dict:
     s["max_players"] = caps.get("MaxPlayers")
     s["max_pps"] = caps.get("MaxPacketsPerSecond")
     return s
-
-
-def _online_players(prev: dict, *, since=None):
-    """Nombre de joueurs connectés, sans RCON : on rejoue user.txt (connexions/
-    déconnexions) via un _Tail dédié. État porté par `prev` entre les cycles.
-    None si la source manque ou précède le boot JVM `since`.
-    Remis à zéro sur rotation de session."""
-    if not PZ_LOGS_DIR:
-        return None
-    tail = prev.get("user_tail")
-    if tail is None:
-        tail = prev["user_tail"] = _Tail(os.path.join(PZ_LOGS_DIR, "*_user.txt"))
-        prev["online"], prev["user_path"] = set(), None
-    online = prev["online"]
-    # Nouvelle session (restart serveur) -> le fichier change : on repart de zéro
-    # (le _Tail rejoue alors tout le nouveau fichier).
-    # On lit le fichier retenu par _Tail au lieu de refaire ici le même
-    # glob + max(getmtime) : les deux devaient rester d'accord, sans quoi le set
-    # des connectés était vidé au mauvais cycle.
-    lines = tail.read()
-    if tail.available and since is not None:
-        # Le mtime peut être rafraîchi sur un ancien journal. La création Linux
-        # doit appartenir à cette JVM ; sans birth time, garder la mesure inconnue.
-        try:
-            born = int(subprocess.check_output(
-                ["stat", "-c", "%W", "--", tail.path], text=True,
-                stderr=subprocess.DEVNULL, timeout=2).strip())
-            current = 0 < since <= born <= time.time()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            current = False
-        if not current:
-            prev.pop("user_tail", None)  # Rejouer si la source redevient attribuable.
-            tail.available = False
-    if not tail.available:
-        online.clear()
-        prev["user_path"] = None
-        return None
-    if tail.path != prev["user_path"]:
-        online.clear()
-        prev["user_path"] = tail.path
-    for line in lines:
-        m = CONNECT_RE.search(line)
-        if m:
-            online.add(m.group("sid"))
-            continue
-        m = DISCONNECT_RE.search(line)
-        if m:
-            online.discard(m.group("sid"))
-    return len(online)
 
 
 # --- Monitoring : rendu de l'embed -------------------------------------------

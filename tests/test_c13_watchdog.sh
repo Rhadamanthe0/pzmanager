@@ -2,16 +2,16 @@
 # test_c13_watchdog.sh - Watchdog lié à l'invocation diagnostiquée (C13).
 #
 # Couvre (data/scripts/internal/watchServerStall.sh uniquement) :
-#   (0) câblage statique : capture InvocationID/MainPID/ActiveEnter dans le
+#   (0) câblage statique : capture InvocationID/MainPID dans le
 #       STATE_FILE, verrou monde --try avant SIGKILL, abandon si invocation
-#       changée, repli PID+ActiveEnter si InvocationID indisponible.
+#       changée, aucune conclusion si InvocationID indisponible.
 #   (A) nominal, même invocation -> SIGKILL (systemctl kill appelé) + restart.
 #   (A0) STATE_FILE incomplet (4 champs) : compteur remis à zéro, réécrit à
-#       7 champs.
+#       5 champs.
 #   (B) race : restart simulé PENDANT la capture (InvocationID basculé par un
 #       flipper dès le début du dump) -> kill ANNULÉ, pas de restart, reset.
-#   (C) InvocationID indisponible (vide) -> repli PID+ActiveEnter : MainPID
-#       basculé pendant la capture -> kill ANNULÉ.
+#   (C) InvocationID indisponible (vide) -> aucune conclusion : ni capture,
+#       ni kill, ni restart.
 #
 # Preuves réelles : vrai script rejoué (bash), vrais awk/grep/timeout,
 # mocks seulement aux frontières inaccessibles : systemd (systemctl),
@@ -52,9 +52,11 @@ grep -q 'acquire_world_lock --try' "$TARGET" \
 grep -q 'abandon du SIGKILL' "$TARGET" \
     && ok "abandon du SIGKILL tracé" \
     || ko "abandon du SIGKILL absent"
-grep -q 'ActiveEnter' "$TARGET" \
-    && ok "repli ActiveEnter présent" \
-    || ko "repli ActiveEnter absent"
+if grep -q 'ActiveEnter' "$TARGET"; then
+    ko "repli ActiveEnter encore présent"
+else
+    ok "aucun repli ActiveEnter"
+fi
 grep -q 'write_state' "$TARGET" \
     && ok "écriture d'état centralisée (write_state)" \
     || ko "write_state absent"
@@ -88,13 +90,13 @@ MOCKEOF
     bash -c 'source "$1"; declare -f game_log_frame' _ \
         "$ROOT/data/scripts/lib/common.sh" >> "$s/scripts/lib/common.sh"
 
-    # Mock systemctl : show MainPID/InvocationID/ActiveEnter, kill enregistreur.
+    # Mock systemctl : show MainPID/InvocationID, kill enregistreur.
     cat > "$s/bin/systemctl" <<'MOCKEOF'
 #!/usr/bin/env bash
 if [[ " $* " == *" show "* ]]; then
     if [[ " $* " != *" --value "* ]]; then
-        printf 'LoadState=loaded\nActiveState=failed\nMainPID=0\nControlPID=0\nInvocationID=%s\nActiveEnterTimestampMonotonic=%s\n' \
-            "$(cat "${MOCK_DIR}/mock_invocation")" "$(cat "${MOCK_DIR}/mock_enter")"
+        printf 'LoadState=loaded\nActiveState=failed\nMainPID=0\nControlPID=0\nInvocationID=%s\n' \
+            "$(cat "${MOCK_DIR}/mock_invocation")"
         exit 0
     fi
     prop=""
@@ -106,8 +108,6 @@ if [[ " $* " == *" show "* ]]; then
     case "$prop" in
         InvocationID) cat "${MOCK_DIR}/mock_invocation" 2>/dev/null || true ;;
         MainPID) cat "${MOCK_DIR}/mock_mainpid" 2>/dev/null || true ;;
-        ActiveEnterTimestampMonotonic) cat "${MOCK_DIR}/mock_enter" 2>/dev/null || true ;;
-        ActiveEnterTimestamp) cat "${MOCK_DIR}/mock_enter_ts" 2>/dev/null || true ;;
         *) printf '' ;;
     esac
     exit 0
@@ -197,11 +197,9 @@ SA="$(setup_case nominal)"
 INV_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 printf '%s' "$INV_A" > "$SA/mock/mock_invocation"
 printf '123' > "$SA/mock/mock_mainpid"
-printf '1000000' > "$SA/mock/mock_enter"
-printf '' > "$SA/mock/mock_enter_ts"
 printf '123' > "$SA/mock/mock_pid"
 mkdir -p "$SA/rt/pzmanager"
-printf '123 42 1999 0 %s 123 1000000\n' "$INV_A" > "$SA/rt/pzmanager/stallwatch.state"
+printf '123 42 1999 0 %s\n' "$INV_A" > "$SA/rt/pzmanager/stallwatch.state"
 RC="$(run_watch "$SA" "$SA/stdout.log")"
 [[ "$RC" == "0" ]] \
     && ok "nominal : exit 0 (rc=$RC)" \
@@ -216,9 +214,9 @@ grep -q 'SIGKILL' "$SA/stdout.log" \
     && ok "nominal : SIGKILL tracé" \
     || ko "nominal : SIGKILL absent du log"
 STATE_A="$(cat "$SA/rt/pzmanager/stallwatch.state" 2>/dev/null || true)"
-RE7='^[0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9a-fA-F-]+ [0-9]+ [0-9]+$'
+RE7='^[0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9a-fA-F-]+$'
 if [[ "$STATE_A" =~ $RE7 ]]; then
-    ok "nominal : STATE_FILE au format 7 champs"
+    ok "nominal : STATE_FILE au format 5 champs"
 else
     ko "nominal : STATE_FILE inattendu : '$STATE_A'"
 fi
@@ -228,8 +226,6 @@ echo "== (A0) état incomplet =="
 SB="$(setup_case incomplet)"
 printf '%s' "$INV_A" > "$SB/mock/mock_invocation"
 printf '123' > "$SB/mock/mock_mainpid"
-printf '1000000' > "$SB/mock/mock_enter"
-printf '' > "$SB/mock/mock_enter_ts"
 printf '123' > "$SB/mock/mock_pid"
 mkdir -p "$SB/rt/pzmanager"
 printf '123 42 1999 08\n' > "$SB/rt/pzmanager/stallwatch.state"
@@ -238,9 +234,9 @@ RC="$(run_watch "$SB" "$SB/stdout.log")"
     && ok "incomplet : exit 0 sans crash sur 4 champs (rc=$RC)" \
     || ko "incomplet : exit $RC -- $(tail -3 "$SB/stdout.log")"
 STATE_B="$(cat "$SB/rt/pzmanager/stallwatch.state" 2>/dev/null || true)"
-RE7B="^123 42 [0-9]+ 0 $INV_A 123 1000000\$"
+RE7B="^123 42 [0-9]+ 0 $INV_A\$"
 if [[ "$STATE_B" =~ $RE7B ]]; then
-    ok "incomplet : compteur à zéro, état réécrit à 7 champs ('$STATE_B')"
+    ok "incomplet : compteur à zéro, état réécrit à 5 champs ('$STATE_B')"
 else
     ko "incomplet : état inattendu : '$STATE_B'"
 fi
@@ -251,11 +247,9 @@ SC="$(setup_case race)"
 INV_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 printf '%s' "$INV_A" > "$SC/mock/mock_invocation"
 printf '123' > "$SC/mock/mock_mainpid"
-printf '1000000' > "$SC/mock/mock_enter"
-printf '' > "$SC/mock/mock_enter_ts"
 printf '123' > "$SC/mock/mock_pid"
 mkdir -p "$SC/rt/pzmanager"
-printf '123 42 1999 0 %s 123 1000000\n' "$INV_A" > "$SC/rt/pzmanager/stallwatch.state"
+printf '123 42 1999 0 %s\n' "$INV_A" > "$SC/rt/pzmanager/stallwatch.state"
 # Flipper déterministe : bascule l'InvocationID dès que la capture commence
 # (création de stall_*.txt), donc avant la revérification pré-SIGKILL.
 (
@@ -291,51 +285,41 @@ else
     ko "race : état non réinitialisé : '$STATE_C'"
 fi
 
-# --- (C) repli : InvocationID vide, PID changé -> abandon --------------------------
-echo "== (C) repli sans InvocationID =="
-SD="$(setup_case fallback)"
+# --- (C) InvocationID absente : aucune conclusion -----------------------------
+echo "== (C) InvocationID absente =="
+SD="$(setup_case missing-id)"
 printf '' > "$SD/mock/mock_invocation"
 printf '123' > "$SD/mock/mock_mainpid"
-printf '' > "$SD/mock/mock_enter"
-printf '' > "$SD/mock/mock_enter_ts"
 printf '123' > "$SD/mock/mock_pid"
 mkdir -p "$SD/rt/pzmanager"
-printf '123 42 1999 0 - 123 0\n' > "$SD/rt/pzmanager/stallwatch.state"
-# Même flipper : le MainPID change pendant la capture (123 -> 456),
-# InvocationID restant indisponible des deux côtés -> repli PID+ActiveEnter.
-(
-    for _ in $(seq 1 200); do
-        if ls "$SD/logs"/stall_*.txt >/dev/null 2>&1; then
-            printf '456' > "$SD/mock/mock_mainpid"
-            exit 0
-        fi
-        /bin/sleep 0.05
-    done
-    echo "flipper: capture jamais commencée" >&2
-) &
-FLIP_PID=$!
+printf '123 42 1999 0 %s\n' "$INV_A" > "$SD/rt/pzmanager/stallwatch.state"
 RC="$(run_watch "$SD" "$SD/stdout.log")"
-wait "$FLIP_PID" 2>/dev/null || true
 [[ "$RC" == "0" ]] \
-    && ok "repli : exit 0 (rc=$RC)" \
-    || ko "repli : exit $RC (attendu 0) -- $(tail -3 "$SD/stdout.log")"
+    && ok "sans InvocationID : exit 0 (rc=$RC)" \
+    || ko "sans InvocationID : exit $RC (attendu 0) -- $(tail -3 "$SD/stdout.log")"
 [[ ! -f "$SD/mock/kill_called" ]] \
-    && ok "repli : systemctl kill NON appelé (PID changé, sans InvocationID)" \
-    || ko "repli : kill appelé malgré le PID changé (aurait dû abandonner)"
-grep -q 'abandon du SIGKILL' "$SD/stdout.log" \
-    && ok "repli : abandon tracé" \
-    || ko "repli : abandon absent du log -- $(tail -5 "$SD/stdout.log")"
+    && ok "sans InvocationID : systemctl kill NON appelé" \
+    || ko "sans InvocationID : kill appelé à tort"
+[[ ! -s "$SD/mock/restart_log" ]] \
+    && ok "sans InvocationID : aucun restart demandé" \
+    || ko "sans InvocationID : restart demandé à tort"
+if ls "$SD/logs"/stall_*.txt >/dev/null 2>&1; then
+    ko "sans InvocationID : capture de gel à tort"
+else
+    ok "sans InvocationID : aucune capture, aucune conclusion de gel"
+fi
+grep -q 'InvocationID indisponible — aucune conclusion' "$SD/stdout.log" \
+    && ok "sans InvocationID : refus tracé" \
+    || ko "sans InvocationID : refus absent du log -- $(tail -5 "$SD/stdout.log")"
 
 # --- (D) diagnostic seul : capture, annonce exacte, aucun kill/restart ----------
 echo "== (D) diagnostic seul =="
 SE="$(setup_case diagnostic)"
 printf '%s' "$INV_A" > "$SE/mock/mock_invocation"
 printf '123' > "$SE/mock/mock_mainpid"
-printf '1000000' > "$SE/mock/mock_enter"
-printf '' > "$SE/mock/mock_enter_ts"
 printf '123' > "$SE/mock/mock_pid"
 mkdir -p "$SE/rt/pzmanager"
-printf '123 42 1999 0 %s 123 1000000\n' "$INV_A" > "$SE/rt/pzmanager/stallwatch.state"
+printf '123 42 1999 0 %s\n' "$INV_A" > "$SE/rt/pzmanager/stallwatch.state"
 export MOCK_AUTO_RESTART=0
 RC="$(run_watch "$SE" "$SE/stdout.log")"
 unset MOCK_AUTO_RESTART
