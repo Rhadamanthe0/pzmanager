@@ -289,12 +289,6 @@ SQL_TMP="$(mktemp "${TMPDIR:-/tmp}/pz-purge-XXXXXX.sql")" || die "Impossible de 
     printf 'COMMIT;\n'
 } > "$SQL_TMP"
 
-# Couture de test C4 : PZ_PURGE_TEST_SLEEP retarde l'écriture (défaut 0,
-# production inchangée) pour laisser un test SIGTERM frapper avant tout DELETE.
-if [[ "${PZ_PURGE_TEST_SLEEP:-0}" =~ ^[0-9]+$ ]] && (( ${PZ_PURGE_TEST_SLEEP:-0} > 0 )); then
-    sleep "$PZ_PURGE_TEST_SLEEP"
-fi
-
 python3 "$ACCOUNT_HELPER" verify-worker || exit 1
 _TX_OUT=""; _TX_RC=0
 _TX_OUT="$(sqlite3 -bail "$DB_PATH" < "$SQL_TMP")" || _TX_RC=$?

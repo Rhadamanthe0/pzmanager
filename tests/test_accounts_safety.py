@@ -471,21 +471,27 @@ account_safety.rename(sys.argv[2],sys.argv[3],'old','new')
         with self.assertRaisesRegex(AssertionError,'did not reach'):
             self.wait_for_purge_backup(Alive(),self.base/'never-published',timeout=0)
     def test_purge_term_before_delete_preserves_rows(self):
-        self.env['PZ_PURGE_TEST_SLEEP']='10'
         temporary=self.base/'tmp';temporary.mkdir();self.env['TMPDIR']=str(temporary)
         sentinel=self.base/'backup-published';self.env['ACCOUNT_BACKUP_SENTINEL']=str(sentinel)
         helper=self.repo/'data/scripts/lib/account_safety.py'
-        text=helper.read_text()
+        original=helper.read_text()
         publication='os.rename(temporary,final,src_dir_fd=parent,dst_dir_fd=parent);os.fsync(parent)'
-        self.assertIn(publication,text)
-        helper.write_text(text.replace(publication,publication+"\n        Path(os.environ['ACCOUNT_BACKUP_SENTINEL']).write_text(str(path.parent/final))"))
+        self.assertIn(publication,original)
+        worker="elif a.action=='verify-worker':verify_worker()"
+        self.assertIn(worker,original)
+        # Pause injected into the disposable copy only, gated on the backup
+        # sentinel: it fires at the standalone verify-worker call the purge
+        # script makes just before its DELETE transaction (not at the earlier
+        # admission call). The interruption still hits a real purge, at the
+        # same moment as before, without any test seam in production.
+        helper.write_text(original.replace(publication,publication+"\n        Path(os.environ['ACCOUNT_BACKUP_SENTINEL']).write_text(str(path.parent/final))")
+                          .replace(worker,"elif a.action=='verify-worker':time.sleep(30) if Path(os.environ.get('ACCOUNT_BACKUP_SENTINEL','/nonexistent')).exists() else None;verify_worker()"))
         before=self.rows(self.db,'whitelist');allowed=self.rows(self.db,'allowedsteamid')
         p=subprocess.Popen(['bash',str(self.repo/'data/scripts/admin/purgeInactivePlayers.sh')],env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)
         try:
             self.wait_for_purge_backup(p,sentinel)
             backup=Path(sentinel.read_text())
             self.assertEqual(self.rows(backup,'whitelist'),before)
-            # Wait for the real pre-DELETE sleep to exec before signalling its group.
             deadline=time.monotonic()+5
             observed=None
             while time.monotonic()<deadline and p.poll() is None:
@@ -494,13 +500,12 @@ account_safety.rename(sys.argv[2],sys.argv[3],'old','new')
                     try:
                         fields=(candidate/'stat').read_text().rsplit(')',1)[1].split()
                         argv=(candidate/'cmdline').read_bytes().split(b'\0')
-                        executable=os.readlink(candidate/'exe')
-                        if int(fields[2])==p.pid and executable=='/usr/bin/sleep' and argv[:2]==[b'sleep',b'10']:
-                            observed=(int(candidate.name),int(fields[2]),executable);break
+                        if int(fields[2])==p.pid and any(b'account_safety.py' in a for a in argv) and b'verify-worker' in argv:
+                            observed=int(candidate.name);break
                     except (OSError,ValueError):continue
                 if observed:break
                 time.sleep(.005)
-            self.assertIsNotNone(observed,'native sleep 10 was not exec in purge process group')
+            self.assertIsNotNone(observed,'verify-worker child not running in purge process')
             os.killpg(p.pid,signal.SIGTERM);out,err=p.communicate(timeout=10)
             self.assertNotEqual(p.returncode,0,out+err)
             self.assertEqual(self.rows(self.db,'whitelist'),before)
@@ -509,7 +514,7 @@ account_safety.rename(sys.argv[2],sys.argv[3],'old','new')
             lock=self.runtime/'pzmanager/world.lock'
             with lock.open('rb') as probe:
                 fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            self.env.pop('PZ_PURGE_TEST_SLEEP')
+            helper.write_text(original)
             again=self.invoke('purgeInactivePlayers.sh')
             self.assertEqual(again.returncode,0,again.stdout+again.stderr)
             self.assertIn('Purge terminée : 1 compte(s) retiré(s), 1 SteamID',again.stdout)

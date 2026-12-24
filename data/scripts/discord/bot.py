@@ -900,16 +900,6 @@ async def admin_reset(interaction: discord.Interaction, keep_config: bool = Fals
 
 
 # --- install ---
-@install_group.command(name="system", description="Configuration système initiale (échoue via le bot : sudo)")
-async def install_system(interaction: discord.Interaction):
-    await execute(interaction, ["install", "system"])
-
-
-@install_group.command(name="zomboid", description="Installer le serveur Project Zomboid (échoue via le bot : sudo)")
-async def install_zomboid(interaction: discord.Interaction):
-    await execute(interaction, ["install", "zomboid"])
-
-
 @install_group.command(name="discord", description="Installer/activer le bot Discord")
 async def install_discord(interaction: discord.Interaction):
     await execute(interaction, ["install", "discord"])
