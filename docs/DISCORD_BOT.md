@@ -279,8 +279,9 @@ above. Monitoring sends no console command.
 Each embed carries:
 
 - **Server** — service state, **online players** and uptime since the last
-  (re)start. The player count is derived by replaying the connect /
-  disconnect lines in `*_user.txt` (no RCON, no game load).
+  (re)start. The player count comes from the Prometheus exporter gauge
+  `game{parameter="players"}`; without the exporter or that gauge, no count
+  is shown.
 - **🧠 RAM de PZ** — cache-excluded cgroup memory
   (`memory.current - (memory.stat.file - memory.stat.shmem) -
   memory.stat.slab_reclaimable`) / the confirmed 20 GiB hard limit, with a

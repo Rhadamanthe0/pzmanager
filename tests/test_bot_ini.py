@@ -14,7 +14,7 @@ class ConfiguredIni(unittest.TestCase):
    with ExitStack() as stack:
     stack.enter_context(patch.dict(bot.os.environ,{'PZ_INI_PATH':str(expected),'PZ_SERVER_NAME':'configured-world'}))
     stack.enter_context(patch.object(bot,'PZ_SOURCE_DIR',str(root)))
-    for name,value in {'jvm_status':{'pid':None,'invocation':None,'service_state':'inactive'},'_meminfo':{},'_service_memory':{},'_percpu_stat':None,'_temps':{},'_gc_heap':None,'_recent_heapdump':None,'_online_players':None,'_default_iface':None,'_prom_snapshot':None}.items():
+    for name,value in {'jvm_status':{'pid':None,'invocation':None,'service_state':'inactive'},'_meminfo':{},'_service_memory':{},'_percpu_stat':None,'_temps':{},'_gc_heap':None,'_recent_heapdump':None,'_default_iface':None,'_prom_snapshot':None}.items():
      stack.enter_context(patch.object(bot,name,return_value=value))
     first=dict(bot.collect_stats(previous))
     expected.write_text('MaxPlayers=12\nMaxPacketsPerSecond=1000\n')
