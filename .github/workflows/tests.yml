@@ -1,7 +1,10 @@
 name: Isolated Linux tests
 
 on:
+  # Un brouillon ne lance aucune CI : le contrôle obligatoire manque, donc
+  # GitHub bloque la fusion. Après un push, repasser la PR en brouillon, puis prête.
   pull_request:
+    types: [ready_for_review]
   workflow_dispatch:
 
 permissions:
