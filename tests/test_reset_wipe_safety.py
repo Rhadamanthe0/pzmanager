@@ -387,6 +387,9 @@ fi
         for action in ('TERM','KILL'):
             with self.subTest(action=action):
                 known={r['id'] for r in self.records()}
+                # Le nom d'une sauvegarde porte la date à la seconde : deux resets
+                # dans la même seconde visent le même nom, et le second est refusé.
+                if action=='KILL':time.sleep(1.1)
                 self.executable(self.bin/'mv', '''#!/bin/bash
 if [[ "$*" == *".reset-previous-"* && "$*" == *"Zomboid"* ]]; then
     kill -%s "$PPID"
