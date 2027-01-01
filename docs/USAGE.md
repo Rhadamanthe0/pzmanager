@@ -38,6 +38,8 @@ pzm server stop now --reason "Emergency" --silent   # --silent = no Discord post
 pzm rcon servermsg "Message to players"
 ```
 
+<a id="never-double-issue-a-stop-or-restart"></a>
+
 ### Waiting for a server action
 
 `start`, `stop` and `restart` requests wait their turn when a backup or another
@@ -66,9 +68,18 @@ Serial execution matters for two reasons:
   running**, proved by an advancing frame counter `f:` in the current boot
   or an attributed native `players` response from the game console.
 
-Earlier readiness shortcuts (a Lua marker at `f:0`, a 240 s age shortcut) were
-removed after the 2026-09-02 incident; see
-[INCIDENTS.md](INCIDENTS.md#2026-09-02--a-stop-that-could-not-be-executed).
+Two earlier versions of that wait were wrong, both discovered on 2026-09-02:
+
+- It watched `LuaNet: Initialization [DONE]`, which the game emits **at `f:0`**,
+  before the first tick — it was present in a session whose game loop never
+  started at all, with three players connected. That is precisely the window
+  where a `quit` crashes B42, so the marker alone could never have guarded it.
+- It **short-circuited once the service had been active longer than 240 s**, on
+  the assumption that anything older than that must be booted. Healthy boots here
+  run from 79 s to 44 min, and the 2026-09-02 stop went out after 829 s to a
+  server that had never ticked. Reading the frame counter with `journalctl -n`
+  costs the same on a four-hour uptime as on a fresh boot (measured: 60 ms), so
+  the shortcut is gone rather than retuned.
 
 **The frame counter only advances while players are connected.** An empty
 server may stay at `f:0`; an attributed native `players` response can then prove
@@ -406,15 +417,6 @@ Mod updates request an automatic service restart, not maintenance. Build updates
 use maintenance with `--no-reboot`; scheduled maintenance follows
 `REBOOT_ON_MAINTENANCE`. See [update orchestration](ARCHITECTURE.md#automation).
 
-## Configuration
-
-RAM is set automatically at install time and re-applied after every server
-update; it is not tunable via a command. For the heap formula, the
-`PZ_XMX_GB` setting and automatic restarts, see
-[RAM / JVM Configuration](ADVANCED.md#ram--jvm-configuration) and
-[CONFIGURATION.md](CONFIGURATION.md#memory--heap-restart). The shared
-`pz.slice` cap can kill a PZ process without a save (OOM).
-
 ## RCON
 
 `pzm mods check [candidate.ini or V[N].txt]` checks whether the saved world's
@@ -485,27 +487,6 @@ View scheduled tasks:
 systemctl --user list-timers
 ```
 
-| Timer | Schedule | Function |
-|-------|----------|----------|
-| pz-backup | Hourly :14 | Incremental backup |
-| pz-modcheck | Every 5 min | Check mod & server updates |
-| pz-heapcheck | Every ~30 s | Restart at 18 GiB aggregate PZ RSS or heap ≥ `HEAP_RESTART_PERCENT` |
-| pz-maintenance | Daily 4:30 | Full maintenance (reboot or restart selon .env) |
-| pz-creation-date-init | Daily 00:00 | Init whitelist creation dates |
-
-## Quick Reference
-
-| Task | Command |
-|------|---------|
-| Start server | `pzm server start` |
-| Stop in 5 min | `pzm server stop 5m` |
-| Check status | `pzm server status` |
-| Add player | `pzm whitelist add "SteamID64" "Name"` |
-| Manual backup | `pzm backup create` |
-| Preview one tile, all floors | `pzm backup restore-zone <backup> <x> <y> <x> <y>` |
-| Restore that tile (server stopped) | `pzm backup restore-zone <backup> <x> <y> <x> <y> --apply` |
-| Send message | `pzm rcon servermsg "Text"` |
-
 ## Help
 
 ```bash
@@ -515,6 +496,11 @@ pzm --help
 ## Documentation
 
 Full index and topic ownership: [README.md](README.md).
+
+- [QUICKSTART.md](QUICKSTART.md) - Installation
+- [ARCHITECTURE.md](ARCHITECTURE.md) - How the code is organised
+- [SERVER_CONFIG.md](SERVER_CONFIG.md) - Game configuration
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - Problem solving
 
 The GitHub workflow **Isolated Linux tests** runs `tests/run-isolated.py` on
 a disposable hosted Ubuntu VM for pull requests. It verifies

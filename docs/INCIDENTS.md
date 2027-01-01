@@ -13,6 +13,7 @@ For the *standing* rules these incidents produced, see
 - [The RAM budget was wrong twice, and the OOM proved it](#the-ram-budget-was-wrong-twice-and-the-oom-proved-it)
 - [2026-09-01 — PZ Studio serialisation overflow](#2026-09-01--pz-studio-serialisation-overflow)
 - [2026-09-02 — a stop that could not be executed](#2026-09-02--a-stop-that-could-not-be-executed)
+- [Backup script rewritten during a copy — 2026-10-11](#backup-script-rewritten-during-a-copy--2026-10-11)
 
 ## 2026-07-19 — the predicted OS OOM-kill happened
 

@@ -21,14 +21,6 @@ notifications: a small Python bot (discord.py) connects to Discord's Gateway
 - The bot exposes a `/pzm` slash-command **group** covering part of the `pzm`
   dispatcher (`server`, `backup`, `whitelist`, `admin`, `install` subgroups,
   plus `rcon`, `discord`, `help`).
-- Each subcommand builds a **fixed argument list** and runs `pzm` via
-  `subprocess` — **never through a shell**, so no command injection is possible
-  and *only* `pzm` can ever be invoked.
-- It runs as a systemd **user** service (`pz-discord-bot.service`) that
-  auto-restarts, exactly like the other pzmanager units.
-- The bot waits for each command to finish (rcon included) and returns the
-  output as **one message** — inline in a code block, or as a
-  `pzm-output.txt` attachment when it is too long for one message.
 - **Batch**: paste several `pzm …` lines in one message and the bot runs them
   one after another, deletes your message, and posts a single recap — see
   [Batch](#batch-run-several-commands-at-once).
@@ -149,13 +141,19 @@ that deletion in a terminal with the server stopped.
 
 ### Restore map tiles
 
-1. `/pzm backup list` to choose a snapshot from before the incident.
-2. `/pzm backup restore-zone` with the two opposite corners in **tile
-   coordinates** (`x1=x2`, `y1=y2` for one tile); leave `appliquer` false to
-   preview.
-3. `/pzm server stop`, then repeat with `appliquer` true; use `monde` when
-   several multiplayer worlds exist.
-4. `/pzm server start` after success.
+Use `/pzm backup list` to choose a directory snapshot from before the incident,
+then `/pzm backup restore-zone` with `backup` and the two opposite corners in
+**tile coordinates**. For only tile `10500,9500`, on every floor, set
+`x1=10500`, `y1=9500`, `x2=10500`, `y2=9500`.
+
+Leave `appliquer` false to preview. Stop the server with `/pzm server stop`
+and wait until it is stopped, then repeat with `appliquer` true. Use `monde`
+when several multiplayer worlds exist. Restart with `/pzm server start` after
+success. Only the selected tiles, including all basement and upper levels,
+constructions and container contents, return to the snapshot. Neighbouring tiles
+in the same chunk are preserved. Every application requires a compatible JDK on
+the server; preview also needs it when dictionaries differ. Native validation
+failure refuses the operation before changing the world.
 
 See [the full restore procedure and limits](USAGE.md#restore-a-map-zone-build-42),
 including rollback and compatibility checks.

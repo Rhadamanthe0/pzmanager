@@ -129,11 +129,13 @@ pzm whitelist purge 3m           # List inactive 3+ months
 pzm whitelist purge 3m --delete  # Delete after confirmation
 ```
 
-Full command set and rules: [whitelist operations](USAGE.md#whitelist).
-
 **Notes**:
+- Steam ID 64 required for add: 17 digits, starts with `7656119...`
+- Find Steam ID via [steamid.xyz](https://steamid.xyz/)
 - Each username must be unique
-- Max 2 accounts per Steam ID (see [SteamID vs account](USAGE.md#steamid-vs-account))
+- Max 2 accounts per Steam ID
+- Purge delay: Xm (months) or Xd (days), default in .env
+- Purge exclut toujours l'utilisateur `admin`
 - Changes applied immediately (no restart needed)
 
 ### Mods

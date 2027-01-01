@@ -114,7 +114,10 @@ Two things that are *not* levers here:
 - A bigger heap lengthens the `HeapDumpOnOutOfMemoryError` pause — the dump is
   roughly `-Xmx` GB written to disk.
 
-The disproved figures and the OOM that corrected them are in
+**History**: 8 → 9 GB on 2026-07-17; **reverted 9 → 8 on 2026-07-19** after the
+OOM-kill (0.3 GiB slack was far too tight); 8 → 20 on 2026-08-19 with the RAM
+upgrade. The two figures that turned out to be wrong in the original budget, and
+the kill that proved it, are in
 [INCIDENTS.md](INCIDENTS.md#the-ram-budget-was-wrong-twice-and-the-oom-proved-it).
 
 > ⚠️ **Changing `PZ_XMX_GB` is inert until the server restarts** — the JSON is read

@@ -76,10 +76,15 @@ packages; the host's nightly `apt-get update` and `dist-upgrade` do that,
 and they update Java too.
 
 **Existing installation**: `install.sh --existing <commit 40 hex>` (run as
-root, fetched outside the game account's home) refreshes the root helpers,
-Java and sudoers from the pinned commit. Full procedure:
+root, fetched outside the game account's home) clones the pinned commit —
+verified as an ancestor of `origin/main` before anything changes — stages
+the root scripts under `/usr/local/libexec/pzmanager`, installs and verifies
+the Java package selected from the existing `.env`, and rewrites the
+sudoers file with the single reboot rule. See
 [Troubleshooting](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
-Rerun it after every change to `data/scripts/` or `data/setupTemplates/`.
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`:
+the staged tree is fully replaced, so removed or renamed helpers disappear
+from `/usr/local/libexec/pzmanager` instead of lingering there.
 
 ---
 
@@ -302,14 +307,7 @@ the pass for a later timer retry. See [orchestration](ARCHITECTURE.md#automation
 it never overlaps its own execution or a restart warning).
 
 **Function**:
-- Reads the post-major-GC heap occupancy from `logs/zomboid/gc.log`.
-- Independently reads resident process memory (sum of RSS across the PZ slice), even without a GC
-  log, and triggers the same restart at `PZ_RAM_RESTART_GB` (default 18 GiB).
-- When it reaches `HEAP_RESTART_PERCENT` (`.env`, default 95), triggers
-  `pzm server restart HEAP_RESTART_DELAY` (default `5m`, with a player warning).
-- The heap fills with live map cells that nothing frees at runtime, so a restart
-  is the only reclaim. Quiet server = no needless restart. See
-  [ADVANCED.md](ADVANCED.md#memory-driven-restart-why-the-server-restarts-on-its-own).
+See [ADVANCED.md — Memory-driven restart](ADVANCED.md#memory-driven-restart-why-the-server-restarts-on-its-own).
 
 **Service**: `pz-heapcheck.service` (oneshot, `TimeoutStartSec=7200`): a two-hour
 overall limit for warnings up to 30 minutes, stop, backup and activation. The

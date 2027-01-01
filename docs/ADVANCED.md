@@ -159,17 +159,26 @@ Installing GraalVM (see above) is the easier route: it *does* ship `jcmd`, and
 
 ## RCON Commands
 
-`pzm rcon <command> [args] [--no-output]` sends via the FIFO; common commands
-are in [USAGE.md — RCON](USAGE.md#rcon).
+```bash
+pzm rcon "save"                          # Force save
+pzm rcon servermsg "Message"           # Broadcast
+pzm rcon "players"                       # List players
+pzm rcon "quit"                          # Stop server
+pzm rcon "help"                          # All commands
+```
 
 Full list: [PZ Wiki - Server Commands](https://pzwiki.net/wiki/Server_commands)
 
 ## Restoring Map Tiles from a Backup
 
-Use `pzm backup restore-zone <backup> <x1> <y1> <x2> <y2>`; it previews by
-default, and `--apply` restores while the server is stopped. Follow
-[the restore procedure](USAGE.md#restore-a-map-zone-build-42) for one-tile
-coordinates, options, affected data and rollback behaviour.
+To recover constructions from an older directory snapshot or a full-backup ZIP, use
+`pzm backup restore-zone <backup> <x1> <y1> <x2> <y2>`. It previews by default;
+`--apply` restores the exact inclusive tile rectangle, on every floor, while the
+server is stopped. For one tile, repeat its X/Y as both corners. Other tiles in
+the same chunk are preserved. Every application requires a compatible JDK;
+preview also needs it when dictionaries differ.
+Follow [the restore procedure](USAGE.md#restore-a-map-zone-build-42) for the
+options, affected data and rollback behaviour.
 
 ## Regenerating a Map Area
 
@@ -186,8 +195,11 @@ Coordinates are decimal in-game tile coordinates in `0..2147483647`; leading
 zeros are accepted. `pzm map wipe --help` documents the Build 42 save layout.
 
 > ⚠️ **Build 42 grid: a chunk is 8 tiles and a cell is 256 tiles** — *not* the
-> 10 / 300 of Build 41. A wipe that reports only a handful of deleted files
-> (no `map/**.bin`) used the wrong constants: the cached terrain survived.
+> 10 / 300 of Build 41. `wipeMapTile.sh` was hard-coded to the B41 values until
+> 2026-07-23, and with the wrong constants a wipe deleted the cell-level files
+> while clearing **zero** terrain chunks: the cached terrain survived and the map
+> kept rendering the old version even though the mod itself was fine. A wipe that
+> reports only a handful of deleted files (no `map/**.bin`) is the tell.
 
 The wipe **always** clears both levels: the terrain chunks (8×8) *and* the
 cell-level data — `chunkdata`, `metagrid` (room definitions), `zpop` (zombies)

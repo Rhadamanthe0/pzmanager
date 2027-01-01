@@ -34,8 +34,15 @@ curl -fsSL ... | sudo PZ_USER=pzuser42 bash
 ```
 
 **Existing installation**: refresh the root scripts, Java and sudoers from a
-pinned commit — see
-[existing installation](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
+pinned commit instead — fetch the installer outside the game account's home,
+then run it as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rhadamanthe0/pzmanager/<commit-40-hex>/data/scripts/install.sh -o /root/pzmanager-install.sh
+sudo PZ_USER=pzuser42 bash /root/pzmanager-install.sh --existing <commit-40-hex>
+```
+
+See [existing installation](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
 Rerun it after every change to `data/scripts/` or `data/setupTemplates/`.
 
 <details>
@@ -88,8 +95,12 @@ pzm admin maintenance 2m --reason "Augmentation de la RAM"
 nano ~/pzmanager/Zomboid/Server/servertest.ini
 ```
 
-Key settings (`PublicName`, `Password`, `MaxPlayers`): see
-[Important Parameters](SERVER_CONFIG.md#important-parameters).
+Key settings:
+```ini
+PublicName=My Server       # Server name
+Password=                  # Empty = no shared join password
+MaxPlayers=32
+```
 
 Apply changes: `pzm server restart 5m`
 
@@ -118,8 +129,11 @@ View timers: `systemctl --user list-timers`
 
 ## Restore from Backup
 
-Stop the server, then restore a snapshot directory as in
-[USAGE.md — Backups](USAGE.md#backups).
+```bash
+# Data only (world, saves), using an existing snapshot directory
+pzm server stop 2m --reason "Restauration du monde"
+pzm backup restore data/dataBackups/backup_YYYY-MM-DD_HHhMMmSSs
+```
 
 For full-backup ZIPs and privileged restoration, follow
 [complete restoration](TROUBLESHOOTING.md#complete-restoration-system--data).
