@@ -122,7 +122,9 @@ The JVM configuration targets **Java 25**; Java 17 and 21 are not supported by
 the generated arguments. See [JVM configuration](ADVANCED.md#ram--jvm-configuration).
 
 **Change version**: modify `JAVA_VERSION` in `.env`. Java is installed only by
-the root-run installer; maintenance never installs it.
+the root-run installer; maintenance never installs it — see
+[maintenance steps](WHAT_IS_INSTALLED.md#pz-maintenancetimer---daily-maintenance-430-am)
+for its JDK check, fallback to an installed JDK and stop without installing.
 
 ### Backups
 
@@ -176,7 +178,7 @@ export SYNC_BACKUPS_DIR="${PZ_DATA_DIR}/fullBackups"
 export OFFSITE_BACKUP_COUNT=7
 ```
 
-Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, mirrored off-site by a root **Syncthing** send-only folder. The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7). A ZIP without a world or a database (new server) deletes no earlier ZIP.
+Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, mirrored off-site by a root **Syncthing** send-only folder (→ PC fixe → Google Drive; the ZIP flattens the hardlinked snapshot into a self-contained archive). The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7). A ZIP without a world or a database (new server) deletes no earlier ZIP.
 
 **Default: plaintext, synchronized backups.** Without an AGE recipient, the
 ZIP is staged in `SYNC_BACKUPS_DIR`, validated, then published by same-filesystem
@@ -308,8 +310,8 @@ For full-backup ZIPs and privileged restoration, follow
 
 ### Adjust Retention
 
-Change `BACKUP_GFS_DAILY_DAYS`, `OFFSITE_BACKUP_COUNT` or `LOG_RETENTION_DAYS`
-in `.env`; defaults are documented in [Backups](#backups) above.
+Change `BACKUP_GFS_DAILY_DAYS` (default 14), `OFFSITE_BACKUP_COUNT` (default 7)
+or `LOG_RETENTION_DAYS` (default 30) in `.env`.
 
 **Disk space estimate** (hardlinked snapshots share unchanged files, so only changed data costs space):
 - Small server (1-2 players): ~500MB per backup

@@ -426,7 +426,7 @@ creation and `.env` setup are in
 [Discord Integration](CONFIGURATION.md#discord-integration).
 
 **If no message received**:
-1. Check webhook URL in .env
+1. Check webhook URL in .env: `cat .env | grep DISCORD_WEBHOOK` — should not be empty if Discord enabled
 2. Check that webhook still exists in Discord
 3. Check that channel hasn't been deleted
 
