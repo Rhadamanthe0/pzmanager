@@ -118,15 +118,11 @@ export JAVA_PACKAGE="openjdk-${JAVA_VERSION}-jre-headless"
 export JAVA_PATH="/usr/lib/jvm/java-${JAVA_VERSION}-openjdk-amd64"
 ```
 
-The current JVM configuration targets **Java 25**, including
-`-XX:+UseCompactObjectHeaders`. Java 17 and 21 are not supported by the generated
-arguments. See [JVM configuration](ADVANCED.md#ram--jvm-configuration) for the
-selected runtime and the separate JDK requirements of offline helpers.
+The JVM configuration targets **Java 25**; Java 17 and 21 are not supported by
+the generated arguments. See [JVM configuration](ADVANCED.md#ram--jvm-configuration).
 
 **Change version**: modify `JAVA_VERSION` in `.env`. Java is installed only by
-the installer run as root; maintenance never installs it. Maintenance checks
-that the requested JDK is present, falls back to an already-installed JDK,
-and otherwise stops with a message naming the root-run installer.
+the root-run installer; maintenance never installs it.
 
 ### Backups
 
@@ -164,18 +160,14 @@ Dry-run plans ignore time.
 
 ### Exact tile restoration
 
-`pzm backup restore-zone` requires a compatible JDK for every application,
-including whole chunks, and for preview when dictionaries differ. It defaults to
-the game's `jre64/bin/java` and its sibling `javac`, then `javac` on PATH.
+`pzm backup restore-zone` requires a compatible JDK; defaults and checks are in
+[restoring exact tile columns](USAGE.md#restore-a-map-zone-build-42).
 
 ```bash
 # Optional overrides; an explicit compiler never silently falls back.
 #export PZ_RESTORE_JAVA="/path/to/runtime/bin/java"
 #export PZ_RESTORE_JAVAC="/path/to/compatible-jdk/bin/javac"
 ```
-
-See [restoring exact tile columns](USAGE.md#restore-a-map-zone-build-42) for the
-preview, all-floor selection and compatibility checks.
 
 ### External Synchronization
 
@@ -293,13 +285,11 @@ server that never had a world is still backed up. See
 **Method**: A self-contained archive; see [publication and encryption settings](#external-synchronization).
 **Retention**: `OFFSITE_BACKUP_COUNT` most recent (by count, default 7)
 
-**Contents**:
-- `config/` — SSH keys, systemd `--user` units, `setupTemplates`, all `data/scripts/` (excludes `.venv/`, `__pycache__/`), and the root `.env` (logs live outside `data/scripts/` and are not backed up; the sudoers file is regenerated from the template on restore, never taken from the archive)
-- `zomboid/` — the latest game snapshot (`Saves`/`db`/`Server`/`Lua` = world, players, server config, server-side mod data such as Aegis roles and moderation)
-- **Excluded** (re-downloadable/rebuildable): SteamCMD install + Workshop mods (`data/pzserver`), the local backups themselves, logs, Discord venv
+**Contents**: `config/` and `zomboid/` — see
+[External Synchronization](#external-synchronization) for contents, exclusions
+and off-site mirroring.
 
 **Location**: `SYNC_BACKUPS_DIR` (timestamped archives).
-**Off-site**: mirrored by a root Syncthing send-only folder → PC fixe → Google Drive (the ZIP is the transport format; Syncthing has no hardlink awareness, so the hardlinked game snapshot is flattened into the archive).
 
 ### Manual Backup
 
@@ -318,14 +308,8 @@ For full-backup ZIPs and privileged restoration, follow
 
 ### Adjust Retention
 
-```bash
-nano ~/pzmanager/.env
-
-# Modify
-export BACKUP_GFS_DAILY_DAYS=7      # shorter daily GFS tier (default 14)
-export OFFSITE_BACKUP_COUNT=3        # fewer off-site ZIPs (default 7)
-export LOG_RETENTION_DAYS=14         # Logs 14 days
-```
+Change `BACKUP_GFS_DAILY_DAYS`, `OFFSITE_BACKUP_COUNT` or `LOG_RETENTION_DAYS`
+in `.env`; defaults are documented in [Backups](#backups) above.
 
 **Disk space estimate** (hardlinked snapshots share unchanged files, so only changed data costs space):
 - Small server (1-2 players): ~500MB per backup
@@ -432,12 +416,6 @@ systemctl --user list-timers
 ```bash
 pzm backup create
 ls -la ~/pzmanager/data/dataBackups/
-```
-
-### Test Discord
-
-```bash
-./data/scripts/internal/sendDiscord.sh "Test configuration"
 ```
 
 ## Resources

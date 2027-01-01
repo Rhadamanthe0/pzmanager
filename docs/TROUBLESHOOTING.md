@@ -231,13 +231,9 @@ sudo journalctl -xe
 Last resort for irreparable world corruption, a complete rules/mods change, or
 persistent degraded performance that nothing else fixes.
 
-```bash
-pzm admin reset
-```
-
 > ⚠️ **Deletes all current data, with no confirmation prompt.** The current
 > world is only kept until the reset succeeds; use `pzm backup list` backups to
-> go back. `--keep-config` / `--keep-whitelist` preserve configs and player access.
+> go back.
 
 Procedure and options: [ADVANCED.md — Complete Server Reset](ADVANCED.md#complete-server-reset).
 
@@ -425,23 +421,14 @@ still refused unchanged.
 
 ## Discord Notifications Failing
 
-### Manual Test
-
-```bash
-./data/scripts/internal/sendDiscord.sh "Test message"
-```
+Test with `./data/scripts/internal/sendDiscord.sh "Test message"`; webhook
+creation and `.env` setup are in
+[Discord Integration](CONFIGURATION.md#discord-integration).
 
 **If no message received**:
 1. Check webhook URL in .env
 2. Check that webhook still exists in Discord
 3. Check that channel hasn't been deleted
-
-### Check Configuration
-
-```bash
-cat .env | grep DISCORD_WEBHOOK
-# Should not be empty if Discord enabled
-```
 
 ### Invalid Webhook
 
@@ -529,30 +516,11 @@ PauseEmpty=true
 
 ### Java Heap Too Small (OutOfMemoryError)
 
-JVM args live in `ProjectZomboid64.json` (the `vmArgs` array), not in the
-systemd service. They are written by `data/scripts/internal/configureJvm.sh`, which
-re-applies them after every SteamCMD update — edit the script, not the JSON
-(a manual JSON edit is overwritten by the nightly maintenance):
-
-```bash
-# Simplest: set the heap size in .env, then apply and restart
-pzm server stop             # after an agreed warning/stop
-nano ~/pzmanager/.env        # e.g. export PZ_XMX_GB=16 on MINIPC
-~/pzmanager/data/scripts/internal/configureJvm.sh
-pzm server start
-```
-
-There is no `-Xms` (removed); `-Xmx` defaults to rounded-up half of physical
-RAM capped at 16 GiB unless a valid `PZ_XMX_GB` (2..16) is set. Full model: [ADVANCED.md](ADVANCED.md#ram--jvm-configuration).
-
-> The shared `pz.slice` has a `MemoryMax=20G` hard cap and an Xmx ceiling of 16 GiB,
-> leaving4 GiB common headroom (not a reservation) for native memory, bot and PZ tasks. Committed ZGC shmem is
-> heap memory, not reclaimable disk cache; RSS minus used heap is not a
-> native-memory estimate. A stale `PZ_XMX_GB=20` override must be explicitly
-> changed to 16 or lower, then applied while stopped. The startup preflight
-> refuses Xmx20/MemoryMax20. This does not repair item-serialization freezes.
-> The monitor requests a restart at18 GiB aggregate PZ RSS, but a rapid increase can reach
-> the hard cap during the warning or save. `MemoryHigh` is not set.
+Set `PZ_XMX_GB` in `.env`, then apply and restart while stopped — procedure
+and full model: [ADVANCED.md](ADVANCED.md#ram--jvm-configuration). A manual
+JSON edit is overwritten by the nightly maintenance. A stale `PZ_XMX_GB=20`
+must be changed to 16 or lower before applying; the startup preflight refuses
+Xmx20/MemoryMax20.
 
 > **Note:** a `java.lang.OutOfMemoryError: Java heap space` after ~15 h of uptime
 > is expected on a large explored map — the heap fills with live map cells that

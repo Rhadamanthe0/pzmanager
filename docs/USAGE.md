@@ -66,18 +66,9 @@ Serial execution matters for two reasons:
   running**, proved by an advancing frame counter `f:` in the current boot
   or an attributed native `players` response from the game console.
 
-Two earlier versions of that wait were wrong, both discovered on 2026-09-02:
-
-- It watched `LuaNet: Initialization [DONE]`, which the game emits **at `f:0`**,
-  before the first tick — it was present in a session whose game loop never
-  started at all, with three players connected. That is precisely the window
-  where a `quit` crashes B42, so the marker alone could never have guarded it.
-- It **short-circuited once the service had been active longer than 240 s**, on
-  the assumption that anything older than that must be booted. Healthy boots here
-  run from 79 s to 44 min, and the 2026-09-02 stop went out after 829 s to a
-  server that had never ticked. Reading the frame counter with `journalctl -n`
-  costs the same on a four-hour uptime as on a fresh boot (measured: 60 ms), so
-  the shortcut is gone rather than retuned.
+Earlier readiness shortcuts (a Lua marker at `f:0`, a 240 s age shortcut) were
+removed after the 2026-09-02 incident; see
+[INCIDENTS.md](INCIDENTS.md#2026-09-02--a-stop-that-could-not-be-executed).
 
 **The frame counter only advances while players are connected.** An empty
 server may stay at `f:0`; an attributed native `players` response can then prove
@@ -417,13 +408,12 @@ use maintenance with `--no-reboot`; scheduled maintenance follows
 
 ## Configuration
 
-RAM is set automatically (`-Xmx` = `PZ_XMX_GB` GB if set in `.env`, else half of
-physical RAM rounded up to GiB and capped at 16 GiB; no `-Xms`) at install time and re-applied after every server
-update; it is not tunable via a command. The server also restarts itself when the
-heap fills up or aggregate resident PZ process memory reaches18 GiB. The shared systemd `pz.slice`
-`MemoryMax=20G` hard cap covers game, bot, backups and management tasks; an
-OOM can kill a PZ process without saving. See
-[ADVANCED.md](ADVANCED.md#ram--jvm-configuration).
+RAM is set automatically at install time and re-applied after every server
+update; it is not tunable via a command. For the heap formula, the
+`PZ_XMX_GB` setting and automatic restarts, see
+[RAM / JVM Configuration](ADVANCED.md#ram--jvm-configuration) and
+[CONFIGURATION.md](CONFIGURATION.md#memory--heap-restart). The shared
+`pz.slice` cap can kill a PZ process without a save (OOM).
 
 ## RCON
 
@@ -525,11 +515,6 @@ pzm --help
 ## Documentation
 
 Full index and topic ownership: [README.md](README.md).
-
-- [QUICKSTART.md](QUICKSTART.md) - Installation
-- [ARCHITECTURE.md](ARCHITECTURE.md) - How the code is organised
-- [SERVER_CONFIG.md](SERVER_CONFIG.md) - Game configuration
-- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - Problem solving
 
 The GitHub workflow **Isolated Linux tests** runs `tests/run-isolated.py` on
 a disposable hosted Ubuntu VM for pull requests. It verifies

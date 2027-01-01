@@ -76,15 +76,10 @@ packages; the host's nightly `apt-get update` and `dist-upgrade` do that,
 and they update Java too.
 
 **Existing installation**: `install.sh --existing <commit 40 hex>` (run as
-root, fetched outside the game account's home) clones the pinned commit —
-verified as an ancestor of `origin/main` before anything changes — stages
-the root scripts under `/usr/local/libexec/pzmanager`, installs and verifies
-the Java package selected from the existing `.env`, and rewrites the
-sudoers file with the single reboot rule. See
+root, fetched outside the game account's home) refreshes the root helpers,
+Java and sudoers from the pinned commit. Full procedure:
 [Troubleshooting](TROUBLESHOOTING.md#existing-installation-root-helpers-java-sudoers).
-Rerun it after every change to `data/scripts/` or `data/setupTemplates/`:
-the staged tree is fully replaced, so removed or renamed helpers disappear
-from `/usr/local/libexec/pzmanager` instead of lingering there.
+Rerun it after every change to `data/scripts/` or `data/setupTemplates/`.
 
 ---
 
