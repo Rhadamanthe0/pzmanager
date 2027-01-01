@@ -178,7 +178,11 @@ class CliTest(unittest.TestCase):
             root = Path(tmp)
             ScanAndGuardTest().make_root(root)
             proc = self.run_cli("docs", "--root", str(root))
-            self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            # La garde réelle doit être atteinte : code 1 et écart affiché,
+            # jamais l'erreur 2 d'argparse (« unrecognized arguments »).
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("non déclaré", proc.stdout)
+            self.assertIn(BAZ, proc.stdout)
 
     def test_verify_cli_with_partition_file(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -320,7 +320,8 @@ def main(argv=None):
     verify_parser.add_argument("--suites-file", type=Path, default=None)
     verify_parser.add_argument("--root", type=Path, default=None)
 
-    sub.add_parser("docs", help="comparer l'inventaire des documents lus au scan")
+    docs_parser = sub.add_parser("docs", help="comparer l'inventaire des documents lus au scan")
+    docs_parser.add_argument("--root", type=Path, default=None)
 
     args = parser.parse_args(argv)
     root = Path(args.root) if getattr(args, "root", None) else _default_root()
