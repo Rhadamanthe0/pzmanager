@@ -275,6 +275,7 @@ def build_plan(discovered, changed_files, guard_ok=True, weights=None, shard_cou
     if skip:
         return {"skip": True, "matrix": {"include": []}}
     parts = assign_suites(discovered, weights, shard_count)
+    verify_partition(discovered, parts)
     include = [{"shard": i, "suites": ",".join(part)} for i, part in enumerate(parts)]
     return {"skip": False, "matrix": {"include": include}}
 

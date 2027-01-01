@@ -6,6 +6,7 @@ scanné par le garde des documents, hors exclusion il polluerait l'inventaire.
 """
 import json
 import subprocess
+from unittest import mock
 import sys
 import tempfile
 import unittest
@@ -146,6 +147,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan["matrix"]["include"][0]["shard"], 0)
         joined = ",".join(e["suites"] for e in plan["matrix"]["include"])
         self.assertEqual(sorted(joined.split(",")), ["a.py", "b.py"])
+
+    def test_build_plan_rejects_incomplete_assignment(self):
+        # Une omission dans l'assignation doit faire échouer le plan (fail-closed).
+        with mock.patch.object(ci_shards, "assign_suites", return_value=[["a.py"]]):
+            with self.assertRaises(ci_shards.PartitionError):
+                ci_shards.build_plan(["a.py", "b.py"], [FOO], guard_ok=True, declared={FOO})
 
     def test_read_changed_file(self):
         with tempfile.TemporaryDirectory() as tmp:
