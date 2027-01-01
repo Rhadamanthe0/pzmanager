@@ -32,7 +32,7 @@ jobs:
         run: |
           : > changed.txt
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" > changed.txt || : > changed.txt
+            git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" > changed.txt || : > changed.txt
           fi
       - name: Verify read-documents inventory
         run: |
