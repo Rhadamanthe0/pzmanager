@@ -307,14 +307,7 @@ the pass for a later timer retry. See [orchestration](ARCHITECTURE.md#automation
 it never overlaps its own execution or a restart warning).
 
 **Function**:
-- Reads the post-major-GC heap occupancy from `logs/zomboid/gc.log`.
-- Independently reads resident process memory (sum of RSS across the PZ slice), even without a GC
-  log, and triggers the same restart at `PZ_RAM_RESTART_GB` (default 18 GiB).
-- When it reaches `HEAP_RESTART_PERCENT` (`.env`, default 95), triggers
-  `pzm server restart HEAP_RESTART_DELAY` (default `5m`, with a player warning).
-- The heap fills with live map cells that nothing frees at runtime, so a restart
-  is the only reclaim. Quiet server = no needless restart. See
-  [ADVANCED.md](ADVANCED.md#memory-driven-restart-why-the-server-restarts-on-its-own).
+See [ADVANCED.md — Memory-driven restart](ADVANCED.md#memory-driven-restart-why-the-server-restarts-on-its-own).
 
 **Service**: `pz-heapcheck.service` (oneshot, `TimeoutStartSec=7200`): a two-hour
 overall limit for warnings up to 30 minutes, stop, backup and activation. The

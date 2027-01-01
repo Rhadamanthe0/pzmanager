@@ -21,14 +21,6 @@ notifications: a small Python bot (discord.py) connects to Discord's Gateway
 - The bot exposes a `/pzm` slash-command **group** covering part of the `pzm`
   dispatcher (`server`, `backup`, `whitelist`, `admin`, `install` subgroups,
   plus `rcon`, `discord`, `help`).
-- Each subcommand builds a **fixed argument list** and runs `pzm` via
-  `subprocess` — **never through a shell**, so no command injection is possible
-  and *only* `pzm` can ever be invoked.
-- It runs as a systemd **user** service (`pz-discord-bot.service`) that
-  auto-restarts, exactly like the other pzmanager units.
-- The bot waits for each command to finish (rcon included) and returns the
-  output as **one message** — inline in a code block, or as a
-  `pzm-output.txt` attachment when it is too long for one message.
 - **Batch**: paste several `pzm …` lines in one message and the bot runs them
   one after another, deletes your message, and posts a single recap — see
   [Batch](#batch-run-several-commands-at-once).

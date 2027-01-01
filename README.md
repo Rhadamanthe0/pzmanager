@@ -37,16 +37,7 @@ That's it. Server ready in ~10 minutes.
 
 ## Usage
 
-```bash
-su - pzuser                    # Switch to server user (pzuser by default)
-pzm server start               # Start server
-pzm server stop 5m             # Stop with 5-min warning
-pzm server status              # Check status
-pzm backup create              # Manual backup
-pzm admin maintenance now      # Immediate maintenance
-```
-
-**Delays**: `30m`, `15m`, `5m`, `2m`, `30s`, `now`
+Basic commands: see [QUICKSTART.md — Basic Commands](docs/QUICKSTART.md#basic-commands).
 
 ## Discord Setup (Optional)
 
@@ -62,22 +53,6 @@ command bot: [docs/DISCORD_BOT.md](docs/DISCORD_BOT.md).
 
 Full index, including which document owns which topic:
 **[docs/README.md](docs/README.md)**.
-
-| Guide | Description |
-|-------|-------------|
-| [QUICKSTART](docs/QUICKSTART.md) | 10-minute setup guide |
-| [ARCHITECTURE](docs/ARCHITECTURE.md) | How the code is organised, control-FIFO design |
-| [USAGE](docs/USAGE.md) | All commands explained |
-| [CONFIGURATION](docs/CONFIGURATION.md) | Environment variables |
-| [DISCORD_BOT](docs/DISCORD_BOT.md) | Run pzm from Discord (/pzm bot) |
-| [SERVER_CONFIG](docs/SERVER_CONFIG.md) | PZ server settings |
-| [MOD_UPDATES](docs/MOD_UPDATES.md) | Adding/removing Workshop mods (agentic-AI-driven) |
-| [ADVANCED](docs/ADVANCED.md) | RAM/JVM tuning & server reset |
-| [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) | Common issues |
-| [WHAT_IS_INSTALLED](docs/WHAT_IS_INSTALLED.md) | Full system details |
-| [HOST_ENVIRONMENT](docs/HOST_ENVIRONMENT.md) | The machine itself: RAM budget, freezes, networking |
-| [INCIDENTS](docs/INCIDENTS.md) | Post-mortems |
-| [PROCEDURE_JOUEURS](docs/PROCEDURE_JOUEURS.md) | Player connection guide (FR) |
 
 ## License
 

@@ -38,6 +38,8 @@ pzm server stop now --reason "Emergency" --silent   # --silent = no Discord post
 pzm rcon servermsg "Message to players"
 ```
 
+<a id="never-double-issue-a-stop-or-restart"></a>
+
 ### Waiting for a server action
 
 `start`, `stop` and `restart` requests wait their turn when a backup or another
@@ -415,16 +417,6 @@ Mod updates request an automatic service restart, not maintenance. Build updates
 use maintenance with `--no-reboot`; scheduled maintenance follows
 `REBOOT_ON_MAINTENANCE`. See [update orchestration](ARCHITECTURE.md#automation).
 
-## Configuration
-
-RAM is set automatically (`-Xmx` = `PZ_XMX_GB` GB if set in `.env`, else half of
-physical RAM rounded up to GiB and capped at 16 GiB; no `-Xms`) at install time and re-applied after every server
-update; it is not tunable via a command. The server also restarts itself when the
-heap fills up or aggregate resident PZ process memory reaches18 GiB. The shared systemd `pz.slice`
-`MemoryMax=20G` hard cap covers game, bot, backups and management tasks; an
-OOM can kill a PZ process without saving. See
-[ADVANCED.md](ADVANCED.md#ram--jvm-configuration).
-
 ## RCON
 
 `pzm mods check [candidate.ini or V[N].txt]` checks whether the saved world's
@@ -494,27 +486,6 @@ View scheduled tasks:
 ```bash
 systemctl --user list-timers
 ```
-
-| Timer | Schedule | Function |
-|-------|----------|----------|
-| pz-backup | Hourly :14 | Incremental backup |
-| pz-modcheck | Every 5 min | Check mod & server updates |
-| pz-heapcheck | Every ~30 s | Restart at 18 GiB aggregate PZ RSS or heap ≥ `HEAP_RESTART_PERCENT` |
-| pz-maintenance | Daily 4:30 | Full maintenance (reboot or restart selon .env) |
-| pz-creation-date-init | Daily 00:00 | Init whitelist creation dates |
-
-## Quick Reference
-
-| Task | Command |
-|------|---------|
-| Start server | `pzm server start` |
-| Stop in 5 min | `pzm server stop 5m` |
-| Check status | `pzm server status` |
-| Add player | `pzm whitelist add "SteamID64" "Name"` |
-| Manual backup | `pzm backup create` |
-| Preview one tile, all floors | `pzm backup restore-zone <backup> <x> <y> <x> <y>` |
-| Restore that tile (server stopped) | `pzm backup restore-zone <backup> <x> <y> <x> <y> --apply` |
-| Send message | `pzm rcon servermsg "Text"` |
 
 ## Help
 
