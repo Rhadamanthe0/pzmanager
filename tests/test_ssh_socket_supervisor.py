@@ -173,14 +173,15 @@ if mode=='command-failure':raise SystemExit(1)
         for directory in (first,second):
             directory.mkdir(mode=0o700)
             (directory/'probe.log').write_text('private test result')
-        (first/'summary.json').write_text(json.dumps({'suites':89,'failures':[]}))
+        expected_suites=89
+        (first/'summary.json').write_text(json.dumps({'suites':expected_suites,'failures':[]}))
         # Fake executables under TMPDIR, which the harness keeps exec-capable; /run may be noexec.
         binary=Path(tempfile.mkdtemp(prefix='ssh-result-bin-',dir=os.environ['TMPDIR']));self.addCleanup(shutil.rmtree,binary)
         (binary/'sudo').write_text('#!/bin/sh\nexec "$@"\n');(binary/'sudo').chmod(0o755)
         (binary/'id').write_text('#!/bin/sh\ncase "$1" in -u|-g) echo 65533;; *) exit 2;; esac\n');(binary/'id').chmod(0o755)
         block=(ROOT/'.github/workflows/tests.yml').read_text().split('      - name: Publish test summary\n',1)[1].split('      - name: Retain test results\n',1)[0].split('        run: |\n',1)[1]
         script='\n'.join(line[10:] if line.startswith('          ') else line for line in block.splitlines())+'\n'
-        result=subprocess.run(['bash','-e','-c',script],env=dict(os.environ,PATH=str(binary)+':'+os.environ['PATH'],RESULTS=str(first),SSH_RESULTS=str(second),GITHUB_STEP_SUMMARY=str(public/'summary')),text=True,capture_output=True,timeout=10)
+        result=subprocess.run(['bash','-e','-c',script],env=dict(os.environ,PATH=str(binary)+':'+os.environ['PATH'],RESULTS=str(first),SSH_RESULTS=str(second),GITHUB_STEP_SUMMARY=str(public/'summary'),EXPECTED_SUITES=','.join('suite%d.py'%i for i in range(expected_suites))),text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
         for directory in (first,second):
             scan=subprocess.run(['/usr/bin/setpriv','--reuid','65533','--regid','65533','--clear-groups',sys.executable,'-c','import os,sys;print(list(os.scandir(sys.argv[1])))',str(directory)],capture_output=True,text=True,timeout=5)

@@ -62,7 +62,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--results', type=Path, required=True)
-    parser.add_argument('--only', action='append', help='Run a named suite (repeatable)')
+    parser.add_argument('--only', action='append', help='Run a named suite (repeatable, comma-separated list accepted)')
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1]
     names = subprocess.check_output(['git', '-C', str(source), 'ls-files', '-z', '--cached', '--others', '--exclude-standard']).decode().split('\0')
@@ -112,9 +112,14 @@ def main():
             if key.startswith(('PZ_', 'DISCORD_', 'BACKUP_', 'LOG_', 'STEAM_')) or key in {'BASH_ENV', 'ENV', 'XDG_RUNTIME_DIR', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH2_CLIENT'}: env.pop(key)
         env.update(PZ_TEST_ROOT=str(root), TMPDIR=str(base),
                    HOME=str(test_home), XDG_RUNTIME_DIR=str(test_runtime))
+        requested = []
+        for entry in args.only or []:
+            for name in entry.split(','):
+                name = name.strip()
+                if name and name not in requested: requested.append(name)
         results = []
         for test in sorted((root / 'tests').glob('test_*')):
-            if test.suffix not in {'.py', '.sh'} or (args.only and test.name not in args.only): continue
+            if test.suffix not in {'.py', '.sh'} or (requested and test.name not in requested): continue
             boundary_suite = test.name.startswith(('test_shared_', 'test_jvm_memory_', 'test_writing_', 'test_console_')) and test.name != 'test_writing_start_admission.py'
             helper.write_text(original if boundary_suite else fixture)
             start = time.monotonic()
@@ -137,10 +142,13 @@ def main():
             print(test.name, code, flush=True)
         helper.write_text(original)
         failures = [row['test'] for row in results if row['exit']]
+        executed = {row['test'] for row in results}
+        not_run = [name for name in requested if name not in executed]
         (args.results / 'summary.json').write_text(json.dumps(dict(suites=len(results), failures=failures,
+            not_run=not_run,
             helper_sha256=hashlib.sha256(original.encode()).hexdigest(), production_mutations=False), indent=2))
-        print('Suites', len(results), 'échecs', failures, flush=True)
-        return int(bool(failures))
+        print('Suites', len(results), 'échecs', failures, 'non exécutées', not_run, flush=True)
+        return int(bool(failures or not_run))
 
 
 if __name__ == '__main__': raise SystemExit(main())

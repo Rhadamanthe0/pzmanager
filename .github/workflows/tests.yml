@@ -15,10 +15,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: Prepare shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compute changed files
+        run: |
+          : > changed.txt
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" > changed.txt || : > changed.txt
+          fi
+      - name: Verify read-documents inventory
+        run: |
+          python3 tests/ci_shards.py docs || echo "::warning::inventaire des documents en désaccord : skip désactivé, tout est lancé"
+      - name: Plan shards
+        id: plan
+        run: python3 tests/ci_shards.py plan --changed-file changed.txt >> "$GITHUB_OUTPUT"
+
   tests:
-    name: Isolated Linux tests
+    name: Isolated Linux tests shard ${{ matrix.shard }}
+    needs: prepare
+    if: ${{ needs.prepare.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -32,13 +63,15 @@ jobs:
       - name: Run suites in a disposable copy
         # Root-only boundary scenarios run on this disposable hosted VM.
         # No active PZ installation, secrets or production mounts are present.
+        env:
+          ONLY_SUITES: ${{ matrix.suites }}
         run: |
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
           # Namespace privé avec /run remonté noexec : reproduit les runners
           # AWS où /run est noexec, sur tout runner.
-          sudo unshare --mount --propagation private sh -c 'mount -o remount,bind,noexec /run && exec python3 tests/run-isolated.py --results "$1"' sh "$RUNNER_TEMP/pz-test-results"
+          sudo unshare --mount --propagation private sh -c 'mount -o remount,bind,noexec /run && exec python3 tests/run-isolated.py --results "$1" --only "$2"' sh "$RUNNER_TEMP/pz-test-results" "$ONLY_SUITES"
       - name: Verify SSH socket authority on disposable hosted VM
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ matrix.shard == 0 && runner.environment == 'github-hosted' }}
         env:
           SSH_AUTHORITY_HOSTED_TEST: ${{ runner.environment }}
         run: |
@@ -49,7 +82,7 @@ jobs:
                 --results "$RUNNER_TEMP/pz-ssh-socket-results/$scenario" --scenario "$scenario"
           done
       - name: Retry cleanup of the private SSH fixture
-        if: ${{ always() && runner.environment == 'github-hosted' }}
+        if: ${{ always() && matrix.shard == 0 && runner.environment == 'github-hosted' }}
         env:
           SSH_AUTHORITY_HOSTED_TEST: ${{ runner.environment }}
         run: |
@@ -61,6 +94,7 @@ jobs:
         env:
           RESULTS: ${{ runner.temp }}/pz-test-results
           SSH_RESULTS: ${{ runner.temp }}/pz-ssh-socket-results
+          EXPECTED_SUITES: ${{ matrix.suites }}
         run: |
           for results in "$RESULTS" "$SSH_RESULTS"; do
             if sudo test -d "$results"; then
@@ -68,22 +102,70 @@ jobs:
             fi
           done
           python3 - <<'PY'
-          import json, os
+          import json, os, sys
           from pathlib import Path
           summary = Path(os.environ['RESULTS']) / 'summary.json'
+          expected = [name for name in os.environ['EXPECTED_SUITES'].split(',') if name]
+          failures = []
+          problems = []
+          suites = 0
           if summary.is_file():
               data = json.loads(summary.read_text())
-              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
-                  output.write(f"Suites: {data['suites']}\n\n")
-                  output.write(f"Failures: {', '.join(data['failures']) or 'none'}\n")
+              suites = data['suites']
+              failures = data['failures']
+              not_run = data.get('not_run', [])
+              if not_run:
+                  problems.append(f"non exécutées: {', '.join(not_run)}")
+              if suites != len(expected):
+                  problems.append(f"suites exécutées {suites} != planifiées {len(expected)}")
+          else:
+              problems.append('summary.json absent')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write(f"Shard suites: {suites}/{len(expected)}\n\n")
+              output.write(f"Failures: {', '.join(failures) or 'none'}\n")
+              if problems:
+                  output.write(f"Contrôle: {'; '.join(problems)}\n")
+          if problems:
+              sys.exit(1)
           PY
       - name: Retain test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: isolated-test-results
+          name: isolated-test-results-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/pz-test-results
             ${{ runner.temp }}/pz-ssh-socket-results
           if-no-files-found: warn
           retention-days: 14
+
+  gate:
+    name: Isolated Linux tests
+    needs: [prepare, tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PREPARE_RESULT: ${{ needs.prepare.result }}
+      TESTS_RESULT: ${{ needs.tests.result }}
+      SKIP: ${{ needs.prepare.outputs.skip }}
+    steps:
+      - name: Require prepare and tests (or an explicit skip)
+        run: |
+          if [ "$PREPARE_RESULT" != "success" ]; then
+            echo "prepare: $PREPARE_RESULT" >&2
+            exit 1
+          fi
+          if [ "$SKIP" = "true" ]; then
+            if [ "$TESTS_RESULT" = "skipped" ]; then
+              echo "tests sautés comme prévu (documents seulement)"
+              exit 0
+            fi
+            echo "skip=true mais tests: $TESTS_RESULT" >&2
+            exit 1
+          fi
+          if [ "$TESTS_RESULT" != "success" ]; then
+            echo "tests: $TESTS_RESULT" >&2
+            exit 1
+          fi
+          echo "tests réussis"
