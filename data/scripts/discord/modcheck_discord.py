@@ -371,7 +371,7 @@ def build_message(sections, excess_ids=(), duplicate_line=None) -> str:
         idx = max(range(1, len(lines)), key=lambda i: utf16_len(lines[i]))
         if utf16_len(lines[idx]) <= 80:
             break
-        lines[idx] = lines[idx][: max(40, utf16_len(lines[idx]) * 2 // 3)] + "…"
+        lines[idx] = lines[idx][: len(lines[idx]) * 2 // 3] + "…"
         rendered = render()
     if utf16_len(rendered) > 2000:
         budget = 2000 - utf16_len("\n".join(protected)) - 1

@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import signal
 import sqlite3
 import struct
 import sys
@@ -1053,6 +1054,30 @@ class Doublons(ModcheckCase):
         self.assertTrue(line.endswith("(admis, même mod Steam)"), line)
         self.assertIn(f"]({old.jump_url})", line)
         self.assertTrue(message.splitlines()[-1].startswith("Rappel pour les Game Masters"))
+
+    def test_titres_en_emojis_ne_bloquent_pas_le_bot(self):
+        """Un emoji compte deux unités UTF-16 : le raccourcissement doit se terminer."""
+        current = FakeThread(thread_id=20, name="Nouveau",
+                             content=" ".join(link(mid) for mid in (111, 222, 333)))
+        forum_with(active=[current])
+        long_comment = "WORKS42 " + "texte très long " * 40
+        checker = self.make_checker(
+            details_getter=lambda mid: detail(mid, title="\U0001F600" * 128),
+            comments_getter=lambda c, m, d: [comment(long_comment), comment(long_comment)])
+
+        def stuck(*_):
+            raise AssertionError("raccourcissement sans fin")
+        previous = signal.signal(signal.SIGALRM, stuck)
+        signal.alarm(10)
+        try:
+            run(checker.process_thread(current))
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertEqual(len(current.sent), 1)
+        self.assertLessEqual(modcheck.utf16_len(current.sent[0]), 2000)
+        self.assertEqual(current.sent[0].count("Sans musique"), 3)
+        self.assertTrue(duplicate_line(current.sent[0]))
 
     def test_rattrapage_created_at_absent(self):
         checker = self.make_checker()
