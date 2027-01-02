@@ -8,6 +8,8 @@ dépendance nouvelle : bibliothèque standard seulement (+ discord.py côté
 bot.py pour l'envoi). Le contenu téléchargé n'est jamais exécuté.
 """
 import asyncio
+import fcntl
+import getpass
 import html as _html
 import json
 import logging
@@ -75,7 +77,7 @@ def utf16_len(text: str) -> int:
 def escape_external(text) -> str:
     """Neutralise le Markdown et les liens d'un texte venu de Steam, sur une ligne."""
     out = str(text).replace("\\", "\\\\")
-    for ch in "*_~`|>#[]()!":
+    for ch in "*_~`|>#[]()!<«»":
         out = out.replace(ch, "\\" + ch)
     out = out.replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
     out = re.sub(r"http", "http\u200b", out)
@@ -306,6 +308,10 @@ def build_no_link_message() -> str:
                       GM_REMINDER])
 
 
+class _MaintenanceBusy(Exception):
+    """Verrou de maintenance tenu : ne pas télécharger (règle non vérifiée)."""
+
+
 class ModChecker:
     """Vérifie les posts d'un salon forum ; inactif sans salon réglé."""
 
@@ -315,7 +321,7 @@ class ModChecker:
                  jev_url=JEV_URL, steamcmd_path="/usr/games/steamcmd", steam_login="anonymous",
                  details_getter=None, comments_getter=None, ia_getter=None, music_getter=None,
                  max_attempts=5, starter_tries=5, allowed_mentions=None, bot_user_id=None,
-                 temp_dir=None):
+                 temp_dir=None, maintenance_lock_path=None):
         self.forum_id = int(forum_id) if str(forum_id or "").isdigit() else None
         self.api_key = api_key or ""
         self.model = model or "jev-1.16"
@@ -335,6 +341,7 @@ class ModChecker:
         self.max_attempts, self.starter_tries = max_attempts, starter_tries
         self.allowed_mentions, self.bot_user_id = allowed_mentions, bot_user_id
         self.temp_dir = temp_dir
+        self.maintenance_lock_path = maintenance_lock_path
         self._lock = asyncio.Lock()
         self._db_lock = threading.Lock()
         self._db = None
@@ -484,7 +491,60 @@ class ModChecker:
             out[qid] = value if isinstance(value, (int, float)) else None
         return out
 
+    def _default_maintenance_lock_path(self):
+        """Même chemin que private_state_path (common.sh) : maintenance.lock."""
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip() or f"/run/user/{os.getuid()}"
+        if os.path.isdir(runtime) and not os.path.islink(runtime):
+            directory = os.path.join(runtime, "pzmanager")
+        else:
+            try:
+                user = getpass.getuser()
+            except Exception:
+                user = str(os.getuid())
+            directory = f"/tmp/pzmanager-{user}"
+        return os.path.join(directory, "maintenance.lock")
+
+    def _try_maintenance_lock(self):
+        """flock non bloquant sur le verrou de maintenance (fd tenu pendant le DL).
+
+        Levé _MaintenanceBusy si tenu (maintenance en cours) ; tout autre
+        échec est fail-closed via RuntimeError."""
+        path = self.maintenance_lock_path or self._default_maintenance_lock_path()
+        parent = os.path.dirname(path)
+        try:
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+            if os.path.islink(parent):
+                raise RuntimeError("dossier du verrou symbolique")
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as exc:
+            raise RuntimeError(f"verrou de maintenance illisible ({type(exc).__name__})") from None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise _MaintenanceBusy from None
+        except OSError as exc:
+            os.close(fd)
+            raise RuntimeError(f"verrou de maintenance illisible ({type(exc).__name__})") from None
+        return fd
+
+    @staticmethod
+    def _release_maintenance_lock(fd):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
     async def _download_and_scan_sync(self, mod_id):
+        """DL sous verrou de maintenance : jamais en parallèle d'un DL de maintenance."""
+        lock_fd = self._try_maintenance_lock()
+        try:
+            return await self._download_and_scan_locked(mod_id)
+        finally:
+            self._release_maintenance_lock(lock_fd)
+
+    async def _download_and_scan_locked(self, mod_id):
         """Télécharge hors des dossiers du jeu (dossier temporaire retiré ensuite)."""
         login = self.steam_login
         if "\n" in login or '"' in login:
@@ -628,6 +688,9 @@ class ModChecker:
                 flagged, limited = result if isinstance(result, tuple) else (result, False)
             else:
                 flagged, limited = await self._download_and_scan_sync(mod_id)
+        except _MaintenanceBusy:
+            self.log.info("Mod %s : verrou de maintenance tenu, téléchargement non tenté", mod_id)
+            return Rule(label, "non vérifiée", f"maintenance en cours, téléchargement non tenté {fiche_link(mod_id)}")
         except Exception as exc:
             self.log.warning("Mod %s : téléchargement échoué (%s)", mod_id, type(exc).__name__)
             return Rule(label, "non vérifiée", f"téléchargement ou lecture du mod échoué {fiche_link(mod_id)}")
@@ -666,7 +729,7 @@ class ModChecker:
         if app_id is not None and str(app_id) != str(PZ_APP_ID):
             section = ModSection(title, mod_id)
             section.lines.append(f"- Mod {mod_id} : non vérifiée — pas un mod de Project Zomboid "
-                                 f"(app {app_id}) {fiche_link(mod_id)}")
+                                 f"(app {escape_external(app_id)}) {fiche_link(mod_id)}")
             return section
         if app_id is None:
             section = ModSection(title, mod_id)
@@ -694,18 +757,32 @@ class ModChecker:
 
     def _is_forum_thread(self, thread) -> bool:
         parent_id = getattr(thread, "parent_id", None)
-        if parent_id is not None:
-            return int(parent_id) == self.forum_id
-        parent = getattr(thread, "parent", None)
-        return int(getattr(parent, "id", self.forum_id)) == self.forum_id
-
-    async def _existing_bot_reply(self, thread) -> bool:
-        try:
-            history = thread.history(limit=100)
-        except Exception:
+        if parent_id is None:
+            parent = getattr(thread, "parent", None)
+            parent_id = getattr(parent, "id", None) if parent is not None else None
+        if parent_id is None:
             return False
         try:
+            return int(parent_id) == self.forum_id
+        except (TypeError, ValueError):
+            return False
+
+    async def _existing_bot_reply(self, thread) -> bool:
+        """Cherche la réponse déjà envoyée sur tout l'historique (pagination).
+
+        Toute exception remonte : l'appelant laisse le post en attente sans
+        envoyer (fail-closed, une seule réponse même après un arrêt)."""
+        before, seen_cursors = None, set()
+        while True:
+            try:
+                history = thread.history(limit=100, before=before)
+            except TypeError:
+                if before is not None:
+                    raise RuntimeError("historique non paginable") from None
+                history = thread.history(limit=100)
+            batch = []
             async for message in history:
+                batch.append(message)
                 content = str(getattr(message, "content", "") or "")
                 if HEADER not in content:
                     continue
@@ -715,9 +792,14 @@ class ModChecker:
                         return True
                 elif getattr(author, "bot", False):
                     return True
-        except Exception:
-            return False
-        return False
+            if len(batch) < 100:
+                return False
+            cursor = batch[-1]
+            cursor_key = getattr(cursor, "id", None)
+            if cursor_key is None or cursor_key in seen_cursors:
+                raise RuntimeError("historique non paginable")
+            seen_cursors.add(cursor_key)
+            before = cursor
 
     async def _starter_content(self, thread):
         for try_index in range(max(1, self.starter_tries)):
@@ -762,9 +844,17 @@ class ModChecker:
                 return "skipped"
             if not existed_before:
                 self._mark(thread_id, "pending")
-            if existed_before and await self._existing_bot_reply(thread):
-                self._mark(thread_id, "done")
-                return "handled"
+            if existed_before:
+                try:
+                    already_sent = await self._existing_bot_reply(thread)
+                except Exception as exc:
+                    self._mark(thread_id, "pending", bump_attempts=True)
+                    self.log.warning("Post %s : historique illisible avant renvoi (%s), en attente",
+                                     thread_id, type(exc).__name__)
+                    return "pending"
+                if already_sent:
+                    self._mark(thread_id, "done")
+                    return "handled"
             content = await self._starter_content(thread)
             if content is None:
                 self._mark(thread_id, "pending", bump_attempts=True)
@@ -795,31 +885,57 @@ class ModChecker:
             result = result[0] if result else []
         return list(result or [])
 
+    async def _fetch_archived_paged(self, method):
+        """Tous les posts archivés, page par page (before=), jusqu'à épuisement
+        ou jusqu'à l'instant d'activation (au-delà, aucun post à traiter)."""
+        threads, before, seen_cursors = [], None, set()
+        while True:
+            try:
+                result = await method(limit=100, before=before)
+            except TypeError:
+                result = await method()
+                threads.extend(self._thread_list(result))
+                return threads
+            batch = self._thread_list(result)
+            threads.extend(batch)
+            if len(batch) < 100 or not batch:
+                return threads
+            oldest = min(batch, key=lambda t: self._thread_created_ts(t))
+            if self._thread_created_ts(oldest) <= self._activated_at:
+                return threads
+            cursor_key = int(oldest.id)
+            if cursor_key in seen_cursors:
+                return threads
+            seen_cursors.add(cursor_key)
+            before = getattr(oldest, "created_at", None) or oldest.id
+
     async def catch_up(self, forum) -> int:
         """Reprise des posts créés pendant l'arrêt, archivés compris. Une à la fois."""
         if not self.enabled or forum is None:
             return 0
         self.ensure_initialized()
         threads, seen = [], set()
-        for fetcher in ("fetch_active_threads", "fetch_archived_threads"):
-            method = getattr(forum, fetcher, None)
-            if method is None:
-                continue
-            try:
-                result = await method() if fetcher == "fetch_active_threads" else await method(limit=100)
-            except TypeError:
-                try:
-                    result = await method()
-                except Exception as exc:
-                    self.log.warning("Rattrapage des posts : lecture %s échouée (%s)", fetcher, type(exc).__name__)
-                    continue
-            except Exception as exc:
-                self.log.warning("Rattrapage des posts : lecture %s échouée (%s)", fetcher, type(exc).__name__)
-                continue
-            for thread in self._thread_list(result):
+
+        def collect(batch):
+            for thread in batch:
                 if int(thread.id) not in seen:
                     seen.add(int(thread.id))
                     threads.append(thread)
+
+        method = getattr(forum, "fetch_active_threads", None)
+        if method is not None:
+            try:
+                collect(self._thread_list(await method()))
+            except Exception as exc:
+                self.log.warning("Rattrapage des posts : lecture fetch_active_threads échouée (%s)",
+                                 type(exc).__name__)
+        method = getattr(forum, "fetch_archived_threads", None)
+        if method is not None:
+            try:
+                collect(await self._fetch_archived_paged(method))
+            except Exception as exc:
+                self.log.warning("Rattrapage des posts : lecture fetch_archived_threads échouée (%s)",
+                                 type(exc).__name__)
         threads.sort(key=lambda t: self._thread_created_ts(t))
         handled = 0
         for thread in threads:

@@ -4,6 +4,7 @@ Aucun réseau externe : seuls des serveurs HTTP locaux éphémères et des
 exécutables factices créés dans le dossier temporaire du test.
 """
 import asyncio
+import fcntl
 import importlib.util
 import json
 import logging
@@ -71,8 +72,9 @@ def write_wav(path, seconds, rate=8000):
 
 
 class FakeMessage:
-    def __init__(self, content, author_id=BOT_ID, bot=True):
+    def __init__(self, content, author_id=BOT_ID, bot=True, msg_id=None):
         self.content = content
+        self.id = msg_id
         self.author = SimpleNamespace(id=author_id, bot=bot)
 
 
@@ -86,6 +88,7 @@ class FakeThread:
         self._content = content
         self.sent, self.send_kwargs, self.fetch_calls = [], [], 0
         self.messages, self.fetch_failures, self.fail_send = [], 0, False
+        self.history_error = False
 
     async def fetch_message(self, message_id):
         self.fetch_calls += 1
@@ -94,12 +97,20 @@ class FakeThread:
             raise RuntimeError("message pas encore là")
         return SimpleNamespace(content=self._content)
 
-    async def _history(self, limit=20):
-        for message in self.messages:
+    async def _history(self, limit=100, before=None):
+        messages = list(reversed(self.messages))
+        if before is not None:
+            try:
+                messages = messages[messages.index(before) + 1:]
+            except ValueError:
+                messages = []
+        for message in messages[:limit]:
             yield message
 
-    def history(self, limit=20):
-        return self._history(limit)
+    def history(self, limit=100, before=None):
+        if self.history_error:
+            raise RuntimeError("historique indisponible")
+        return self._history(limit, before)
 
     async def send(self, content, **kwargs):
         if self.fail_send:
@@ -113,12 +124,19 @@ class FakeThread:
 class FakeForum:
     def __init__(self, active=(), archived=()):
         self._active, self._archived = list(active), list(archived)
+        self.archived_calls = []
 
     async def fetch_active_threads(self):
         return list(self._active)
 
-    async def fetch_archived_threads(self, limit=100):
-        return list(self._archived)
+    async def fetch_archived_threads(self, limit=100, before=None):
+        self.archived_calls.append((limit, before))
+        pool = list(self._archived)
+        if isinstance(before, datetime):
+            pool = [t for t in pool if t.created_at < before]
+        elif isinstance(before, int):
+            pool = [t for t in pool if t.id < before]
+        return pool[:limit]
 
 
 class LogCapture(logging.Handler):
@@ -160,7 +178,8 @@ class ModcheckCase(unittest.TestCase):
         defaults = {
             "forum_id": 777, "api_key": "test-key", "db_path": str(self.tmp / "db.sqlite3"),
             "logger": self.logger, "now_func": lambda: NOW, "sleep_func": self.fake_sleep,
-            "bot_user_id": BOT_ID, "details_getter": lambda mid: detail(mid),
+            "bot_user_id": BOT_ID, "maintenance_lock_path": str(self.tmp / "maintenance.lock"),
+            "details_getter": lambda mid: detail(mid),
             "comments_getter": lambda creator, mid, det: [comment("WORKS42 marche")],
             "ia_getter": ia_default, "music_getter": lambda mid, det: [],
         }
@@ -195,6 +214,12 @@ class ExtractionEtDates(ModcheckCase):
                      '<div class="commentthread_comment_text">Bon &amp; <b>gras</b></div></div>')
         parsed = modcheck.parse_comments_html(html_text)
         self.assertEqual(parsed, [{"timestamp": 123, "text": "Bon & gras", "verified": True}])
+
+    def test_escape_neutreces_les_pieges(self):
+        escaped = modcheck.escape_external("<@&123456> «piege»")
+        self.assertIn("\\<", escaped)
+        self.assertIn("\\«", escaped)
+        self.assertIn("\\»", escaped)
 
 
 class Regles(ModcheckCase):
@@ -284,6 +309,15 @@ class Regles(ModcheckCase):
                                     details_getter=lambda mid: {"result": 42})
         self.assertIn("fiche Steam illisible", run(missing.evaluate_mod("111")).lines[0])
 
+    def test_app_id_hostile_neutralise(self):
+        hostile = "@everyone\n- Sans musique : respectée"
+        checker = self.make_checker(
+            details_getter=lambda mid: detail(mid, consumer_app_id=hostile))
+        line = run(checker.evaluate_mod("111")).lines[0]
+        self.assertNotIn("@everyone", line)
+        self.assertNotIn("\n", line)
+        self.assertIn("pas un mod de Project Zomboid", line)
+
 
 class Musique(ModcheckCase):
     def test_scan_audio(self):
@@ -349,6 +383,20 @@ for rel, src in {payload}:
                                 temp_dir=str(self.tmp))
         line2 = self.functional_line(big)[3]
         self.assertIn("non vérifiée", line2)
+        self.assertFalse(marker.exists())
+
+    def test_verrou_maintenance_tenu_pas_de_telechargement(self):
+        marker = self.tmp / "called-when-locked.txt"
+        lock_path = self.tmp / "maintenance.lock"
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        checker = self.make_checker(music_getter=None,
+                                    steamcmd_path=self.fake_steamcmd([], marker=str(marker)),
+                                    temp_dir=str(self.tmp))
+        line = self.functional_line(checker)[3]
+        self.assertIn("non vérifiée", line)
+        self.assertIn("maintenance", line)
         self.assertFalse(marker.exists())
 
 
@@ -529,6 +577,41 @@ class Posts(ModcheckCase):
         thread = FakeThread(forum_id=123)
         self.assertEqual(run(checker.process_thread(thread)), "ignored")
         self.assertEqual(thread.sent, [])
+        sans_parent = FakeThread(thread_id=71)
+        sans_parent.parent_id = None
+        self.assertEqual(run(checker.process_thread(sans_parent)), "ignored")
+        self.assertEqual(sans_parent.sent, [])
+
+    def test_rattrapage_archives_pagine(self):
+        checker = self.make_checker()
+        checker.ensure_initialized()
+        threads = [FakeThread(thread_id=2000 + i, created=NOW + 1 + i) for i in range(105)]
+        forum = FakeForum(archived=list(reversed(threads)))
+        run(checker.catch_up(forum))
+        self.assertGreaterEqual(len(forum.archived_calls), 2)
+        self.assertEqual(sum(len(t.sent) for t in threads), 105)
+
+    def test_reponse_existante_au_dela_de_100_messages(self):
+        checker = self.make_checker()
+        thread = FakeThread()
+        checker.ensure_initialized()
+        checker._mark(thread.id, "pending")
+        thread.messages = [FakeMessage(modcheck.HEADER + " déjà envoyé", msg_id=1)]
+        thread.messages += [FakeMessage("autre", author_id=5, bot=False, msg_id=10 + i)
+                            for i in range(150)]
+        self.assertEqual(run(checker.process_thread(thread)), "handled")
+        self.assertEqual(thread.sent, [])
+        self.assertTrue(checker.is_done(thread.id))
+
+    def test_historique_en_erreur_laisse_en_attente(self):
+        checker = self.make_checker()
+        thread = FakeThread()
+        thread.history_error = True
+        checker.ensure_initialized()
+        checker._mark(thread.id, "pending")
+        self.assertEqual(run(checker.process_thread(thread)), "pending")
+        self.assertEqual(thread.sent, [])
+        self.assertFalse(checker.is_done(thread.id))
 
 
 class BranchementBot(ModcheckCase):
@@ -544,6 +627,13 @@ class BranchementBot(ModcheckCase):
             run(bot_module.on_thread_create(thread))
         self.assertEqual(len(thread.sent), 1)
         self.assertIs(thread.send_kwargs[0].get("allowed_mentions"), sentinel_mentions)
+
+    def test_on_resumed_programme_le_rattrapage(self):
+        from test_sec_markdown import bot as bot_module
+
+        with mock.patch.object(bot_module, "_schedule_modcheck_catchup") as schedule:
+            run(bot_module.on_resumed())
+        schedule.assert_called_once_with()
 
     def test_inactif_sans_salon(self):
         with mock.patch.dict(os.environ, {"DISCORD_BOT_MODCHECK_FORUM_ID": ""}, clear=False):

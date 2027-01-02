@@ -334,7 +334,9 @@ For each Steam Workshop link (up to 3 per post), the reply states, per rule,
   `non vérifiée`). The mod is downloaded outside the game folders, in bounded
   size/count/time, never executed, then deleted. Downloads use steamcmd with
   the existing `STEAM_LOGIN`/`STEAMCMD_PATH` settings; anonymous downloads
-  failing make the music rule `non vérifiée`.
+  failing make the music rule `non vérifiée`. While the maintenance lock is
+  held, downloads are skipped (`non vérifiée`) instead of competing with the
+  maintenance workshop download.
 
 The daily cap on IA-judged mods is `DISCORD_BOT_MODCHECK_DAILY_LIMIT`
 (default 30). Without `OPENCODE_API_KEY`, everything else works and the

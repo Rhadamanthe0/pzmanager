@@ -1875,6 +1875,12 @@ async def on_ready():
 
 
 @bot.event
+async def on_resumed():
+    """Reconnexion RESUMED (sans READY) : même rattrapage des posts de la coupure."""
+    _schedule_modcheck_catchup()
+
+
+@bot.event
 async def on_thread_create(thread):
     """Nouveau post du forum des mods proposés : vérification unique (voir modcheck_discord)."""
     if not mod_checker.enabled:
