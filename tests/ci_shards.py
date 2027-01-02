@@ -33,6 +33,7 @@ WEIGHTS = {
     'test_bot_delivery.py': 0.48,
     'test_bot_ini.py': 0.23,
     'test_bot_missing_metrics.py': 0.11,
+    'test_bot_modcheck.py': 0.6,
     'test_bot_queue_order.py': 0.11,
     'test_c10_bot_timeout.py': 1.91,
     'test_c11_install.sh': 0.32,

@@ -46,6 +46,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lib"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from modcheck_discord import ModChecker
 from service_memory import service_rss_bytes, service_nonfile_rss_bytes
 from service_process import find_jvm, jvm_status
 from shared_memory_budget import validate_slice, slice_group, check_process, BUDGET
@@ -123,6 +125,38 @@ log = logging.getLogger("pzm-discord-bot")
 intents = discord.Intents(guilds=True, guild_messages=True, message_content=True)
 bot = discord.Client(intents=intents)
 tree = app_commands.CommandTree(bot)
+
+# Vérification des mods proposés (logique dans modcheck_discord.py) : inactive,
+# avec une ligne au journal, si le salon forum n'est pas réglé.
+mod_checker = ModChecker.from_env(log)
+_allowed_mentions_cls = getattr(discord, "AllowedMentions", None)
+if _allowed_mentions_cls is not None and hasattr(_allowed_mentions_cls, "none"):
+    mod_checker.allowed_mentions = _allowed_mentions_cls.none()
+_modcheck_task = None
+
+
+async def _modcheck_catchup():
+    await bot.wait_until_ready()
+    if bot.user is not None:
+        mod_checker.bot_user_id = bot.user.id
+    forum = bot.get_channel(mod_checker.forum_id)
+    if forum is None:
+        try:
+            forum = await bot.fetch_channel(mod_checker.forum_id)
+        except discord.HTTPException as exc:
+            log.warning("Salon forum des mods proposés %s inaccessible (%s) — rattrapage abandonné",
+                        mod_checker.forum_id, type(exc).__name__)
+            return
+    await mod_checker.catch_up(forum)
+
+
+def _schedule_modcheck_catchup():
+    global _modcheck_task
+    if not mod_checker.enabled:
+        return
+    if _modcheck_task is not None and not _modcheck_task.done():
+        return
+    _modcheck_task = bot.loop.create_task(_modcheck_catchup())
 
 # Commandes pzm reconnues en tête de ligne d'un batch (évite de réagir au bavardage).
 KNOWN_CMDS = {"server", "backup", "whitelist", "admin", "install", "map", "mods",
@@ -1830,12 +1864,30 @@ async def setup_hook():
         bot.loop.create_task(monitoring_loop())
     else:
         log.info("Monitoring désactivé (DISCORD_BOT_MONITORING_CHANNEL_ID vide)")
+    _schedule_modcheck_catchup()
 
 
 @bot.event
 async def on_ready():
     log.info("Connecté en tant que %s | salons=%s roles=%s",
              bot.user, ALLOWED_CHANNELS or "AUCUN", ROLE_IDS or "AUCUN")
+    _schedule_modcheck_catchup()
+
+
+@bot.event
+async def on_resumed():
+    """Reconnexion RESUMED (sans READY) : même rattrapage des posts de la coupure."""
+    _schedule_modcheck_catchup()
+
+
+@bot.event
+async def on_thread_create(thread):
+    """Nouveau post du forum des mods proposés : vérification unique (voir modcheck_discord)."""
+    if not mod_checker.enabled:
+        return
+    if bot.user is not None:
+        mod_checker.bot_user_id = bot.user.id
+    await mod_checker.handle_thread_create(thread)
 
 
 @bot.event
