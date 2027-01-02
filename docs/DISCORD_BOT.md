@@ -330,7 +330,9 @@ For each Steam Workshop link (up to 3 per post), the reply states, per rule,
   model via OpenCode (`OPENCODE_API_KEY`, `DISCORD_BOT_MODCHECK_MODEL`,
   default `muse-ember-1.1`). The model has no tool; the Steam title, tags and
   comment are sent as JSON data, separate from its instructions, and any
-  instruction they contain must be ignored;
+  instruction they contain must be ignored. All comments for one mod share
+  one random `x-opencode-session` UUID (a new one per mod); the bot keeps
+  identifying itself with the `pzmanager-discord-bot/1.0` User-Agent;
 - last updated in or after August 2026; created more than 30 days ago;
 - contains no music (sound effects and music-making tools are accepted; an
   audio file over 30 s, unreadable, or named like music makes the rule

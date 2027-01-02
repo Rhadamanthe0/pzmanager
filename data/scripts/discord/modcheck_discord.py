@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -482,13 +483,14 @@ class ModChecker:
                 break
         return comments
 
-    def _ask_ia_sync(self, prompt):
+    def _ask_ia_sync(self, prompt, session_id):
         body = json.dumps({"model": self.model, "input": prompt,
                            "reasoning": {"effort": "low"}, "store": False}).encode()
         request = urllib.request.Request(
             self.ia_url, body,
             {"Authorization": f"Bearer {self.api_key}",
              "User-Agent": "pzmanager-discord-bot/1.0",
+             "x-opencode-session": session_id,
              "Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
@@ -652,6 +654,9 @@ class ModChecker:
             return Rule(label, "non vérifiée", "clé IA absente")
         if not self._reserve_ai_mod():
             return Rule(label, "non vérifiée", "plafond quotidien de vérifications IA atteint")
+        # Un contrôle de mod est une conversation : même session pour tous
+        # ses commentaires, une autre session pour le mod suivant.
+        session_id = str(uuid.uuid4())
         tags = [t.get("tag") if isinstance(t, dict) else t
                 for t in (detail.get("tags") or [])]
         tags = [str(t) for t in tags if t]
@@ -668,7 +673,7 @@ class ModChecker:
                 if self._ia_getter:
                     answers = self._ia_getter(prompt)
                 else:
-                    answers = await asyncio.to_thread(self._ask_ia_sync, prompt)
+                    answers = await asyncio.to_thread(self._ask_ia_sync, prompt, session_id)
             except Exception as exc:
                 self.log.warning("Mod %s : appel IA échoué (%s)", mod_id, type(exc).__name__)
                 cites = " ; ".join(self._citation(c, mod_id) for c in fresh[:2])

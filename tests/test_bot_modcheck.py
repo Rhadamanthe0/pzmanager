@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -415,7 +416,7 @@ def responses_payload(text, status="completed"):
 
 class ServeurLocal(ModcheckCase):
     def start_server(self):
-        received = {"headers": {}, "bodies": [], "inputs": []}
+        received = {"headers": {}, "bodies": [], "inputs": [], "session_ids": []}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -433,8 +434,13 @@ class ServeurLocal(ModcheckCase):
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length)
                 if self.path == "/ia":
+                    session_id = self.headers.get("x-opencode-session")
+                    received["session_ids"].append(session_id)
                     received["headers"] = dict(self.headers)
                     received["bodies"].append(raw)
+                    if not session_id:
+                        return self._send(
+                            {"error": "MissingSessionID: Request is missing x-opencode-session"}, 400)
                     payload = json.loads(raw)
                     received["inputs"].append(payload.get("input", ""))
                     if Handler.forbid:
@@ -477,7 +483,7 @@ class ServeurLocal(ModcheckCase):
         headers = {k.lower(): v for k, v in received["headers"].items()}
         self.assertEqual(headers.get("authorization"), f"Bearer {sentinel_key}")
         self.assertEqual(headers.get("user-agent"), "pzmanager-discord-bot/1.0")
-        self.assertNotIn("x-opencode-session", headers)
+        self.assertEqual(uuid.UUID(headers["x-opencode-session"]).version, 4)
         body = json.loads(received["bodies"][0])
         self.assertEqual(body.get("model"), "muse-ember-1.1")
         self.assertIs(body.get("store"), False)
@@ -506,6 +512,21 @@ class ServeurLocal(ModcheckCase):
         self.assertIn("non vérifiée", section2.lines[0])
         self.assertNotIn(sentinel_key, "\n".join(section2.lines))
         self.assertNotIn(sentinel_key, self.logs.text)
+
+    def test_session_ia_stable_par_mod(self):
+        base, received, Handler = self.start_server()
+        checker = self.make_checker(
+            api_key="LOCAL-KEY-SENTINEL", ia_getter=None, ia_url=base + "/ia",
+            comments_getter=lambda c, m, d: [comment("WORKS42 un"), comment("WORKS42 deux")])
+        self.assertIn("respectée", self.functional_line(checker, "111")[0])
+        self.assertIn("respectée", self.functional_line(checker, "222")[0])
+        session_ids = received["session_ids"]
+        self.assertEqual(len(session_ids), 4)
+        self.assertEqual(session_ids[0], session_ids[1])
+        self.assertEqual(session_ids[2], session_ids[3])
+        self.assertNotEqual(session_ids[0], session_ids[2])
+        for session_id in (session_ids[0], session_ids[2]):
+            self.assertEqual(uuid.UUID(session_id).version, 4)
 
     def test_ia_refus_reponse_non_verifiee(self):
         sentinel_key = "LOCAL-KEY-SENTINEL"
