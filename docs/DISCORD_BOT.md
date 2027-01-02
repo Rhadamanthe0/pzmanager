@@ -326,8 +326,11 @@ For each Steam Workshop link (up to 3 per post), the reply states, per rule,
 `respectée`, `non respectée` or `non vérifiée`, with the source:
 
 - compatible with Build 42 and working, judged from up to two pages (100) of
-  Steam comments posted after the last update, by the external Jev model
-  (`OPENCODE_API_KEY`, `DISCORD_BOT_MODCHECK_MODEL`, default `jev-1.16`);
+  Steam comments posted after the last update, by the external Muse Ember
+  model via OpenCode (`OPENCODE_API_KEY`, `DISCORD_BOT_MODCHECK_MODEL`,
+  default `muse-ember-1.1`). The model has no tool; the Steam title, tags and
+  comment are sent as JSON data, separate from its instructions, and any
+  instruction they contain must be ignored;
 - last updated in or after August 2026; created more than 30 days ago;
 - contains no music (sound effects and music-making tools are accepted; an
   audio file over 30 s, unreadable, or named like music makes the rule
@@ -340,8 +343,8 @@ For each Steam Workshop link (up to 3 per post), the reply states, per rule,
 
 The daily cap on IA-judged mods is `DISCORD_BOT_MODCHECK_DAILY_LIMIT`
 (default 30). Without `OPENCODE_API_KEY`, everything else works and the
-working rule is `non vérifiée`. The bot sends comments only (no author, no
-Discord message) and never logs the key. It needs **View Channel** and
+working rule is `non vérifiée`. The bot sends only public Steam data (title,
+tags and comments; no author, no Discord message) and never logs the key. It needs **View Channel** and
 **Send Messages** in the forum (and read in its threads). Processed post IDs
 are kept without time limit in SQLite (`data/discord-modcheck.sqlite3`).
 The reply ends by reminding the two Game Master rules (beneficial to RP
