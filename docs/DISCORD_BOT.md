@@ -362,7 +362,9 @@ bounded to 300 s in total) and reports one of three outcomes:
 - **already proposed** (`non respectée`) — a certain match: all the Steam links
   of one post are in the other, or the same normalised name (bracket prefixes,
   case, accents and punctuation stripped) when at least one side has no Steam
-  link;
+  link. If the old post's first message is unreadable, its known links are
+  incomplete: only the new post's links being all in the old post's known links
+  is certain; the reverse inclusion remains unproven;
 - **possible duplicate** (`non vérifiée`) — only some Steam links in common
   (for example a shared dependency), the same name with different Steam links,
   or a close name (similarity ≥ 0.85, or one name contained in the other as
@@ -371,7 +373,8 @@ bounded to 300 s in total) and reports one of three outcomes:
   could not be read, in which case any match found is still shown with the
   incomplete-reading note.
 
-When Steam links match, the reply gives the Workshop IDs in common (3 at most).
+When Steam links match, the reply gives the Workshop IDs in common (3 at most,
+followed by (+N) for the remaining IDs).
 The matched post's state (`admis`, `refusé`, `marqué X` or `sans marque`) is read
 from the bracket prefixes of its title; it does not say whether the post is open
 or closed.

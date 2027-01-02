@@ -840,8 +840,12 @@ class Doublons(ModcheckCase):
             ("nouveau inclus dans l'ancien", (111, 999), (111,), None, certain, "même mod Steam : 111)"),
             ("ancien message illisible", (111, 999), (222, 999), RuntimeError("boom"), possible,
              "liens Steam en partie communs : 999)"),
+            ("ancien illisible, nouveau inclus dans le connu", (111, 999), (999,), RuntimeError("boom"),
+             certain, "même mod Steam : 999)"),
             ("cinq liens communs", (1, 2, 3, 4, 5), (1, 2, 3, 4, 5), None, certain,
              "même mod Steam : 1, 2, 3 (+2))"),
+            ("partiel à quatre liens communs", (1, 2, 3, 4, 5), (1, 2, 3, 4, 6), None, possible,
+             "liens Steam en partie communs : 1, 2, 3 (+1))"),
         ]
         for index, (nom, old_ids, new_ids, erreur, verdict, detail) in enumerate(cas):
             with self.subTest(nom):
