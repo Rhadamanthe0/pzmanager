@@ -44,7 +44,8 @@ def zone_map_source(backup, save, x1, y1, x2, y2, staging_root=None):
     required = terrain | {'WorldDictionary.bin'}
     wanted = {prefix + rel for rel in required | optional}
 
-    # Never default to fullBackups/: Syncthing watches that directory.
+    # Never default to fullBackups/: staged extracts must stay outside the
+    # backup-publishing directory.
     if staging_root is None:
         raise ValueError('Répertoire de staging requis pour un ZIP.')
     # Canonicalize possible installation symlinks before plain() validates

@@ -386,6 +386,47 @@ restoration succeeds.
 sudoers file is regenerated from the template, never taken from the archive.
 SSH only with `--restore-ssh`.
 
+#### Brand-new machine: settings the full-backup ZIP does not restore
+
+A complete restoration on a new machine misses three settings from the old
+host. Apply them in restoration order:
+
+1. **Before installing the software — Debian `non-free` for SteamCMD.**
+   `configurationInitiale.sh` stops the installation when the `steamcmd`
+   package has no APT candidate, and it never modifies APT sources itself.
+   Enable Debian `non-free` (or Ubuntu `multiverse`) through the OS package
+   configuration, then update APT, before running the installer; see the
+   prerequisites in [QUICKSTART.md](QUICKSTART.md). The production server
+   runs Debian 13. No installer code path pins a Debian release number —
+   the Java choice probes APT candidates with fallback (see the OS/JDK
+   matrix in [WHAT_IS_INSTALLED.md](WHAT_IS_INSTALLED.md)) — so install
+   Debian 13 for a like-for-like restore. QUICKSTART's "Debian 12" line is
+   the documented baseline; this section claims no wider support.
+2. **After restoration, before the first start — GraalVM.** GraalVM lives
+   outside `pzmanager` and is not in the ZIP. If the restored `.env` sets
+   `PZ_GRAALVM_HOME` to a path that does not exist on the new machine,
+   `linkJvm.sh` keeps the JRE bundled with the game. Install GraalVM as
+   described in [ADVANCED.md](ADVANCED.md#graalvm-optional-jit-engine)
+   before the first start; the link is re-applied at every start, so a
+   server already started on the bundled JRE only needs a restart once
+   GraalVM is installed.
+3. **After restoration — game/backup CPU sharing.** The three overrides in
+   [HOST_ENVIRONMENT.md](HOST_ENVIRONMENT.md#backup-cpu-isolation) are
+   stored by systemd in `~/.config/systemd/user.control/`, which
+   `fullBackup.sh` does not include: its `DIRS_TO_SYNC` list takes
+   `.config/systemd/user` only. Re-run them after the restoration:
+
+   ```bash
+   systemctl --user set-property zomboid.service 'AllowedCPUs=0 2-3 8 10-11'
+   systemctl --user set-property pz-backup.service 'AllowedCPUs=1 9'
+   systemctl --user set-property pz-backup.service CPUQuota=200%
+   ```
+
+   These CPU numbers are specific to the production host's topology. Check
+   the new machine's topology before applying them; do not copy them
+   blindly. The restored `.env` carries `BACKUP_CPU_LIST`, which must match
+   the backup CPUs you choose.
+
 ### Existing installation (root helpers, Java, sudoers)
 
 On an installation that predates the root helpers — or after any change to
