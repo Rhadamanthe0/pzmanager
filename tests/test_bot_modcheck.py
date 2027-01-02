@@ -1,0 +1,556 @@
+"""Vérification des mods proposés : règles, IA factice locale, steamcmd factice, forum factice.
+
+Aucun réseau externe : seuls des serveurs HTTP locaux éphémères et des
+exécutables factices créés dans le dossier temporaire du test.
+"""
+import asyncio
+import importlib.util
+import json
+import logging
+import os
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+from urllib.parse import parse_qs
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+MOD_PATH = ROOT / "data/scripts/discord/modcheck_discord.py"
+spec = importlib.util.spec_from_file_location("modcheck_discord", MOD_PATH)
+modcheck = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(modcheck)
+
+NOW = int(datetime(2026, 9, 15, tzinfo=timezone.utc).timestamp())
+CREATED = NOW - 60 * 86400
+UPDATED = NOW - 10 * 86400
+AUG1 = int(datetime(2026, 8, 1, tzinfo=timezone.utc).timestamp())
+BOT_ID = 999
+
+
+def link(mod_id):
+    return f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"
+
+
+def detail(mod_id="111", **kw):
+    base = {"result": 1, "title": "Mod Test", "creator": "76561198000000000",
+            "consumer_app_id": 108600, "file_size": 1000,
+            "time_created": CREATED, "time_updated": UPDATED,
+            "tags": [{"tag": "Build 42"}, {"tag": "Build 41"}]}
+    base.update(kw)
+    return base
+
+
+def comment(text, ts=UPDATED + 1000):
+    return {"timestamp": ts, "text": text, "verified": True}
+
+
+def ia_default(state, questions):
+    if "BROKEN42" in state:
+        return {"casse": 0.99, "marche": 0.01}
+    if "WORKS42" in state:
+        return {"casse": 0.01, "marche": 0.99}
+    if "BOTH42" in state:
+        return {"casse": 0.99, "marche": 0.99}
+    return {"casse": 0.01, "marche": 0.01}
+
+
+def write_wav(path, seconds, rate=8000):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = b"\x00" * int(rate * seconds)
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate, 1, 8)
+    riff = b"RIFF" + struct.pack("<I", 4 + (8 + len(fmt)) + (8 + len(data))) + b"WAVE"
+    path.write_bytes(riff + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+                     + b"data" + struct.pack("<I", len(data)) + data)
+
+
+class FakeMessage:
+    def __init__(self, content, author_id=BOT_ID, bot=True):
+        self.content = content
+        self.author = SimpleNamespace(id=author_id, bot=bot)
+
+
+class FakeThread:
+    def __init__(self, thread_id=42, content="voir " + link(111), created=NOW + 10,
+                 forum_id=777, name="Proposition"):
+        self.id = thread_id
+        self.name = name
+        self.parent_id = forum_id
+        self.created_at = datetime.fromtimestamp(created, timezone.utc)
+        self._content = content
+        self.sent, self.send_kwargs, self.fetch_calls = [], [], 0
+        self.messages, self.fetch_failures, self.fail_send = [], 0, False
+
+    async def fetch_message(self, message_id):
+        self.fetch_calls += 1
+        if self.fetch_failures > 0:
+            self.fetch_failures -= 1
+            raise RuntimeError("message pas encore là")
+        return SimpleNamespace(content=self._content)
+
+    async def _history(self, limit=20):
+        for message in self.messages:
+            yield message
+
+    def history(self, limit=20):
+        return self._history(limit)
+
+    async def send(self, content, **kwargs):
+        if self.fail_send:
+            raise RuntimeError("envoi refusé")
+        self.sent.append(content)
+        self.send_kwargs.append(kwargs)
+        self.messages.append(FakeMessage(content))
+        return self.messages[-1]
+
+
+class FakeForum:
+    def __init__(self, active=(), archived=()):
+        self._active, self._archived = list(active), list(archived)
+
+    async def fetch_active_threads(self):
+        return list(self._active)
+
+    async def fetch_archived_threads(self, limit=100):
+        return list(self._archived)
+
+
+class LogCapture(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record.getMessage())
+
+    @property
+    def text(self):
+        return "\n".join(self.records)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class ModcheckCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp_obj = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp_obj.cleanup)
+        self.tmp = Path(self.tmp_obj.name)
+        self.logger = logging.getLogger(f"modcheck-test-{id(self)}")
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.propagate = False
+        self.logs = LogCapture()
+        self.logger.addHandler(self.logs)
+        self.addCleanup(self.logger.removeHandler, self.logs)
+        self.sleeps = []
+
+        async def fake_sleep(seconds):
+            self.sleeps.append(seconds)
+
+        self.fake_sleep = fake_sleep
+
+    def make_checker(self, **kw):
+        defaults = {
+            "forum_id": 777, "api_key": "test-key", "db_path": str(self.tmp / "db.sqlite3"),
+            "logger": self.logger, "now_func": lambda: NOW, "sleep_func": self.fake_sleep,
+            "bot_user_id": BOT_ID, "details_getter": lambda mid: detail(mid),
+            "comments_getter": lambda creator, mid, det: [comment("WORKS42 marche")],
+            "ia_getter": ia_default, "music_getter": lambda mid, det: [],
+        }
+        defaults.update(kw)
+        checker = modcheck.ModChecker(**defaults)
+        self.addCleanup(checker.close)
+        return checker
+
+    def functional_line(self, checker, mod_id="111"):
+        section = run(checker.evaluate_mod(mod_id))
+        return section.lines
+
+
+class ExtractionEtDates(ModcheckCase):
+    def test_extract_ids(self):
+        text = (f"{link(111)} https://steamcommunity.com/workshop/filedetails/?id=222 "
+                f"{link(111)} https://evil.example/sharedfiles/filedetails/?id=333 "
+                "https://steamcommunity.com/sharedfiles/filedetails/?id=abc "
+                "https://steamcommunity.com/games/108600/filedetails/?id=444")
+        self.assertEqual(modcheck.extract_mod_ids(text), ["111", "222"])
+
+    def test_dates_limites(self):
+        d = detail("111", time_updated=AUG1, time_created=NOW - 30 * 86400 - 1)
+        self.assertEqual(modcheck.judge_updated({**d, "_id": "111"}).etat, "respectée")
+        self.assertEqual(modcheck.judge_created({**d, "_id": "111"}, NOW).etat, "respectée")
+        d2 = detail("111", time_updated=AUG1 - 1, time_created=NOW - 30 * 86400)
+        self.assertEqual(modcheck.judge_updated({**d2, "_id": "111"}).etat, "non respectée")
+        self.assertEqual(modcheck.judge_created({**d2, "_id": "111"}, NOW).etat, "non respectée")
+
+    def test_commentaires_html_verifies(self):
+        html_text = ('<div data-timestamp="123" class="x">'
+                     '<div class="commentthread_comment_text">Bon &amp; <b>gras</b></div></div>')
+        parsed = modcheck.parse_comments_html(html_text)
+        self.assertEqual(parsed, [{"timestamp": 123, "text": "Bon & gras", "verified": True}])
+
+
+class Regles(ModcheckCase):
+    def test_fonctionnel_respectee_et_non_respectee(self):
+        ok = self.make_checker()
+        self.assertIn("respectée", self.functional_line(ok)[0])
+        bad = self.make_checker(db_path=str(self.tmp / "b.sqlite3"),
+                                comments_getter=lambda c, m, d: [comment("BROKEN42 plante")])
+        self.assertIn("non respectée", self.functional_line(bad)[0])
+
+    def test_fonctionnel_both_none_et_build41(self):
+        both = self.make_checker(comments_getter=lambda c, m, d: [
+            comment("BROKEN42"), comment("WORKS42")])
+        self.assertIn("non vérifiée", self.functional_line(both)[0])
+        none = self.make_checker(db_path=str(self.tmp / "n.sqlite3"),
+                                 comments_getter=lambda c, m, d: [comment("BUILD41ONLY ok sur 41")])
+        self.assertIn("non vérifiée", self.functional_line(none)[0])
+        noversion = self.make_checker(db_path=str(self.tmp / "v.sqlite3"),
+                                      comments_getter=lambda c, m, d: [comment("super mod !")])
+        self.assertIn("non vérifiée", self.functional_line(noversion)[0])
+
+    def test_commentaire_anterieur_maj_ignore(self):
+        checker = self.make_checker(comments_getter=lambda c, m, d: [
+            comment("BROKEN42 ancien", ts=UPDATED - 50),
+            comment("WORKS42 récent", ts=UPDATED + 50)])
+        self.assertIn("respectée", self.functional_line(checker)[0])
+        old_only = self.make_checker(db_path=str(self.tmp / "o.sqlite3"),
+                                     comments_getter=lambda c, m, d: [
+                                         comment("BROKEN42 ancien", ts=UPDATED - 50)])
+        line = self.functional_line(old_only)[0]
+        self.assertIn("non vérifiée", line)
+        self.assertIn("aucun commentaire postérieur", line)
+
+    def test_plafond_ia(self):
+        calls = []
+
+        def ia(state, questions):
+            calls.append(state)
+            return ia_default(state, questions)
+
+        checker = self.make_checker(daily_limit=1, ia_getter=ia,
+                                    comments_getter=lambda c, m, d: [comment("WORKS42")])
+        self.assertIn("respectée", self.functional_line(checker, "111")[0])
+        line2 = self.functional_line(checker, "222")[0]
+        self.assertIn("non vérifiée", line2)
+        self.assertIn("plafond", line2)
+        self.assertEqual(len(calls), 1)
+
+    def test_sans_cle_ia(self):
+        checker = self.make_checker(api_key="", ia_getter=None)
+        self.assertIn("non vérifiée", self.functional_line(checker)[0])
+
+    def test_erreurs_sans_fuite_de_secret(self):
+        sentinel = "SECRET-SENTINEL-12345"
+
+        def bad_details(mid):
+            raise RuntimeError(f"boom {sentinel}")
+
+        checker = self.make_checker(details_getter=bad_details)
+        section = run(checker.evaluate_mod("111"))
+        joined = "\n".join(section.lines)
+        self.assertIn("fiche Steam illisible", joined)
+        self.assertNotIn(sentinel, joined)
+        self.assertNotIn(sentinel, self.logs.text)
+
+        def bad_ia(state, questions):
+            raise RuntimeError(f"boom {sentinel}")
+
+        checker2 = self.make_checker(db_path=str(self.tmp / "ia.sqlite3"), ia_getter=bad_ia)
+        line = self.functional_line(checker2)[0]
+        self.assertIn("réponse IA indisponible", line)
+        self.assertNotIn(sentinel, line)
+        self.assertNotIn(sentinel, self.logs.text)
+
+    def test_ia_incomplete(self):
+        checker = self.make_checker(ia_getter=lambda s, q: {"casse": 0.9})
+        self.assertIn("non vérifiée", self.functional_line(checker)[0])
+
+    def test_pas_mod_pz_et_collection_et_illisible(self):
+        other = self.make_checker(details_getter=lambda mid: detail(mid, consumer_app_id=4000))
+        section = run(other.evaluate_mod("111"))
+        self.assertIn("pas un mod de Project Zomboid", section.lines[0])
+        coll = self.make_checker(db_path=str(self.tmp / "c.sqlite3"),
+                                 details_getter=lambda mid: detail(mid, children=[{"id": "1"}]))
+        self.assertIn("collection", run(coll.evaluate_mod("111")).lines[0])
+        missing = self.make_checker(db_path=str(self.tmp / "m.sqlite3"),
+                                    details_getter=lambda mid: {"result": 42})
+        self.assertIn("fiche Steam illisible", run(missing.evaluate_mod("111")).lines[0])
+
+
+class Musique(ModcheckCase):
+    def test_scan_audio(self):
+        root = self.tmp / "mod"
+        write_wav(root / "court.wav", 1)
+        write_wav(root / "long.wav", 31)
+        write_wav(root / "theme.wav", 1)
+        (root / "piste.mp3").write_bytes(b"pas un mp3 lisible")
+        (root / "bruit.ogg").write_bytes(b"OggS faux")
+        outside = self.tmp / "dehors.wav"
+        write_wav(outside, 60)
+        try:
+            os.symlink(outside, root / "lien.wav")
+        except OSError:
+            pass
+        flagged, limited = modcheck.scan_audio_files(str(root))
+        self.assertFalse(limited)
+        self.assertEqual(sorted(flagged), ["bruit.ogg", "long.wav", "piste.mp3", "theme.wav"])
+
+    def fake_steamcmd(self, files, fail=False, marker=None):
+        script = self.tmp / "fake-steamcmd"
+        payload = repr([(str(rel), str(src)) for rel, src in files])
+        body = f"""#!/usr/bin/env python3
+import os, re, shutil, sys
+if {marker!r}:
+    open({marker!r}, "w").write("called")
+if {fail!r}:
+    sys.exit(3)
+runscript = sys.argv[sys.argv.index("+runscript") + 1]
+text = open(runscript).read()
+install = re.search(r'force_install_dir "([^"]+)"', text).group(1)
+mod_id = re.search(r'workshop_download_item "108600" "([0-9]+)"', text).group(1)
+dest = os.path.join(install, "steamapps/workshop/content/108600", mod_id)
+for rel, src in {payload}:
+    target = os.path.join(dest, rel)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(src, target)
+"""
+        script.write_text(body)
+        script.chmod(0o755)
+        return str(script)
+
+    def test_telechargement_reel_factice(self):
+        src = self.tmp / "src"
+        write_wav(src / "court.wav", 1)
+        checker = self.make_checker(music_getter=None, ia_getter=ia_default,
+                                    steamcmd_path=self.fake_steamcmd([("media/court.wav", src / "court.wav")]),
+                                    temp_dir=str(self.tmp))
+        section = run(checker.evaluate_mod("111"))
+        self.assertIn("Sans musique : respectée", section.lines[3])
+        # le dossier temporaire de téléchargement est retiré
+        self.assertEqual(list(self.tmp.glob("pz-modcheck-*")), [])
+
+    def test_telechargement_echec_et_taille_avant(self):
+        failing = self.make_checker(music_getter=None, steamcmd_path=self.fake_steamcmd([], fail=True),
+                                    temp_dir=str(self.tmp))
+        line = self.functional_line(failing)[3]
+        self.assertIn("non vérifiée", line)
+        marker = self.tmp / "called.txt"
+        big = self.make_checker(db_path=str(self.tmp / "big.sqlite3"), music_getter=None,
+                                steamcmd_path=self.fake_steamcmd([], marker=str(marker)),
+                                details_getter=lambda mid: detail(mid, file_size=modcheck.MAX_MOD_BYTES + 1),
+                                temp_dir=str(self.tmp))
+        line2 = self.functional_line(big)[3]
+        self.assertIn("non vérifiée", line2)
+        self.assertFalse(marker.exists())
+
+
+class ServeurLocal(ModcheckCase):
+    def test_ia_locale_et_steam_local(self):
+        sentinel_key = "LOCAL-KEY-SENTINEL"
+        received = {"headers": {}, "states": []}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, obj, code=200):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+                if self.path == "/ia":
+                    received["headers"] = dict(self.headers)
+                    payload = json.loads(raw)
+                    received["states"].append(payload.get("state", ""))
+                    if payload.get("questions", {}).get("casse") is None:
+                        return self._send({}, 400)
+                    received["questions"] = payload.get("questions", {})
+                    if Handler.forbid:
+                        return self._send({"error": "forbidden"}, 403)
+                    state = payload.get("state", "")
+                    if "WORKS42" in state:
+                        answers = {"casse": {"noul": 0.01}, "marche": {"noul": 0.99}}
+                    else:
+                        answers = {"casse": {"noul": 0.01}, "marche": {"noul": 0.01}}
+                    return self._send({"answers": answers})
+                if self.path == "/details":
+                    form = parse_qs(raw.decode())
+                    mod_id = form["publishedfileids[0]"][0]
+                    return self._send({"response": {"publishedfiledetails": [detail(mod_id)]}})
+                if self.path.startswith("/comments/"):
+                    ts = UPDATED + 5000
+                    html_text = (f'<div data-timestamp="{ts}">'
+                                 '<div class="commentthread_comment_text">WORKS42 local</div></div>')
+                    return self._send({"total_count": 1, "comments_html": html_text})
+                return self._send({}, 404)
+
+        Handler.forbid = False
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        checker = self.make_checker(
+            api_key=sentinel_key, details_getter=None, comments_getter=None, ia_getter=None,
+            steam_details_url=base + "/details",
+            steam_comments_url=base + "/comments/{creator}/{mod_id}/",
+            jev_url=base + "/ia")
+        section = run(checker.evaluate_mod("111"))
+        self.assertIn("respectée", section.lines[0], section.lines)
+        headers = {k.lower(): v for k, v in received["headers"].items()}
+        self.assertEqual(headers.get("authorization"), f"Bearer {sentinel_key}")
+        self.assertEqual(headers.get("user-agent"), "pzmanager-discord-bot/1.0")
+        self.assertNotIn("x-opencode-session", headers)
+        state = received["states"][0]
+        self.assertIn("Mod Test", state)
+        self.assertIn("Build 42", state)
+        self.assertIn("Build 41", state)  # étiquette de la fiche transmise
+        self.assertIn("WORKS42 local", state)
+
+        Handler.forbid = True
+        checker2 = self.make_checker(
+            db_path=str(self.tmp / "forbid.sqlite3"), api_key=sentinel_key,
+            details_getter=None, comments_getter=None, ia_getter=None,
+            steam_details_url=base + "/details",
+            steam_comments_url=base + "/comments/{creator}/{mod_id}/",
+            jev_url=base + "/ia")
+        section2 = run(checker2.evaluate_mod("111"))
+        self.assertIn("non vérifiée", section2.lines[0])
+        self.assertNotIn(sentinel_key, "\n".join(section2.lines))
+        self.assertNotIn(sentinel_key, self.logs.text)
+
+
+class Posts(ModcheckCase):
+    def test_sans_lien_une_seule_reponse(self):
+        checker = self.make_checker()
+        checker.ensure_initialized()
+        thread = FakeThread(content="Bonjour, pas de lien ici")
+        self.assertEqual(run(checker.process_thread(thread)), "handled")
+        self.assertEqual(len(thread.sent), 1)
+        self.assertIn("aucun mod à vérifier", thread.sent[0])
+        self.assertIn("Game Masters", thread.sent[0])
+        self.assertTrue(checker.is_done(thread.id))
+        self.assertEqual(run(checker.process_thread(thread)), "handled")
+        self.assertEqual(len(thread.sent), 1)
+
+    def test_premier_message_en_retard(self):
+        checker = self.make_checker()
+        thread = FakeThread()
+        thread.fetch_failures = 2
+        run(checker.process_thread(thread))
+        self.assertEqual(thread.fetch_calls, 3)
+        self.assertEqual(len(thread.sent), 1)
+
+    def test_post_pendant_arret_et_avant_activation(self):
+        checker = self.make_checker()
+        checker.ensure_initialized()
+        during = FakeThread(thread_id=50, created=NOW + 20)
+        before = FakeThread(thread_id=51, created=NOW - 1000)
+        forum = FakeForum(active=[before], archived=[during])
+        run(checker.catch_up(forum))
+        self.assertEqual(len(before.sent), 0)
+        self.assertEqual(len(during.sent), 1)
+
+    def test_premiere_activation_aucun_post_anterieur(self):
+        checker = self.make_checker()
+        old = FakeThread(thread_id=60, created=NOW - 5000)
+        run(checker.catch_up(FakeForum(active=[old])))
+        self.assertEqual(len(old.sent), 0)
+
+    def test_arret_entre_envoi_et_ecriture(self):
+        checker = self.make_checker()
+        thread = FakeThread()
+        original_mark = checker._mark
+        state = {"raised": False}
+
+        def flaky_mark(thread_id, mark_state, bump_attempts=False):
+            if mark_state == "done" and not state["raised"]:
+                state["raised"] = True
+                raise RuntimeError("arrêt simulé")
+            return original_mark(thread_id, mark_state, bump_attempts=bump_attempts)
+
+        checker._mark = flaky_mark
+        with self.assertRaises(RuntimeError):
+            run(checker.process_thread(thread))
+        self.assertEqual(len(thread.sent), 1)
+        del checker._mark
+        run(checker.process_thread(thread))
+        self.assertEqual(len(thread.sent), 1)
+        self.assertTrue(checker.is_done(thread.id))
+
+    def test_echec_envoi_borne(self):
+        checker = self.make_checker(max_attempts=2)
+        thread = FakeThread()
+        thread.fail_send = True
+        self.assertEqual(run(checker.process_thread(thread)), "pending")
+        self.assertFalse(checker.is_done(thread.id))
+        self.assertEqual(run(checker.process_thread(thread)), "pending")
+        self.assertEqual(run(checker.process_thread(thread)), "pending")
+        self.assertEqual(checker._post_row(thread.id)[1], 2)
+        self.assertFalse(checker.is_done(thread.id))
+
+    def test_limite_mods_par_post_et_texte_hostile(self):
+        ids = [str(100 + i) for i in range(6)]
+
+        def details_for(mid):
+            return detail(mid, title="Titre **gras** @everyone")
+
+        checker = self.make_checker(
+            details_getter=details_for,
+            comments_getter=lambda c, m, d: [comment(
+                "WORKS42 @everyone [lien](https://evil.invalid) **gras**")])
+        content = " ".join(link(i) for i in ids)
+        thread = FakeThread(content=content)
+        run(checker.process_thread(thread))
+        message = thread.sent[0]
+        self.assertLessEqual(modcheck.utf16_len(message), 2000)
+        self.assertIn(f"limite de {modcheck.MAX_MODS_PER_POST} mods par post", message)
+        self.assertIn(ids[modcheck.MAX_MODS_PER_POST], message)
+        self.assertNotIn("@everyone", message)
+        self.assertNotIn("https://evil.invalid", message)
+        self.assertIn("WORKS42", message)
+        self.assertIn("Game Masters", message)
+
+    def test_hors_forum_ignore(self):
+        checker = self.make_checker()
+        thread = FakeThread(forum_id=123)
+        self.assertEqual(run(checker.process_thread(thread)), "ignored")
+        self.assertEqual(thread.sent, [])
+
+
+class BranchementBot(ModcheckCase):
+    def test_evenement_thread_du_bot(self):
+        from test_sec_markdown import bot as bot_module
+
+        checker = self.make_checker()
+        sentinel_mentions = object()
+        checker.allowed_mentions = sentinel_mentions
+        thread = FakeThread()
+        with mock.patch.object(bot_module, "mod_checker", checker), \
+                mock.patch.object(bot_module.bot, "user", SimpleNamespace(id=BOT_ID), create=True):
+            run(bot_module.on_thread_create(thread))
+        self.assertEqual(len(thread.sent), 1)
+        self.assertIs(thread.send_kwargs[0].get("allowed_mentions"), sentinel_mentions)
+
+    def test_inactif_sans_salon(self):
+        with mock.patch.dict(os.environ, {"DISCORD_BOT_MODCHECK_FORUM_ID": ""}, clear=False):
+            checker = modcheck.ModChecker.from_env(self.logger)
+        self.assertFalse(checker.enabled)
+        self.assertIn("désactivée", self.logs.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

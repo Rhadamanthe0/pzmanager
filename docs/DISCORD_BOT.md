@@ -315,6 +315,37 @@ Notes:
   `DISCORD_BOT_MONITORING_INTERVAL` if that is too chatty.
 - Leave `DISCORD_BOT_MONITORING_CHANNEL_ID` empty to disable it entirely.
 
+## Mod proposals (forum)
+
+Set `DISCORD_BOT_MODCHECK_FORUM_ID` to a forum channel ID. The bot then replies
+once to each new post there (any author, including posts created while it was
+down, caught up at start/reconnect; archived posts included), and never edits
+or installs a mod. Leave it empty to disable the feature.
+
+For each Steam Workshop link (up to 3 per post), the reply states, per rule,
+`respectée`, `non respectée` or `non vérifiée`, with the source:
+
+- compatible with Build 42 and working, judged from up to two pages (100) of
+  Steam comments posted after the last update, by the external Jev model
+  (`OPENCODE_API_KEY`, `DISCORD_BOT_MODCHECK_MODEL`, default `jev-1.16`);
+- last updated in or after August 2026; created more than 30 days ago;
+- contains no music (sound effects and music-making tools are accepted; an
+  audio file over 30 s, unreadable, or named like music makes the rule
+  `non vérifiée`). The mod is downloaded outside the game folders, in bounded
+  size/count/time, never executed, then deleted. Downloads use steamcmd with
+  the existing `STEAM_LOGIN`/`STEAMCMD_PATH` settings; anonymous downloads
+  failing make the music rule `non vérifiée`.
+
+The daily cap on IA-judged mods is `DISCORD_BOT_MODCHECK_DAILY_LIMIT`
+(default 30). Without `OPENCODE_API_KEY`, everything else works and the
+working rule is `non vérifiée`. The bot sends comments only (no author, no
+Discord message) and never logs the key. It needs **View Channel** and
+**Send Messages** in the forum (and read in its threads). Processed post IDs
+are kept without time limit in SQLite (`data/discord-modcheck.sqlite3`).
+The reply ends by reminding the two Game Master rules (beneficial to RP
+without negative impact; coherent with the Exitium Film universe) — see
+REFERENTIEL_PROJET.md §2.
+
 ## Security
 
 - **Two gates, both required**: the bot only obeys commands **in an allowed

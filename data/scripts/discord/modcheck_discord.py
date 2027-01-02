@@ -1,0 +1,831 @@
+#!/usr/bin/env python3
+"""Vérification des mods proposés dans un salon forum Discord.
+
+Logique séparée de bot.py : extraction des liens Steam, règles (dates par le
+code, commentaires jugés par l'IA externe Jev, musique par téléchargement
+temporaire borné), une seule réponse par post suivie en SQLite. Aucune
+dépendance nouvelle : bibliothèque standard seulement (+ discord.py côté
+bot.py pour l'envoi). Le contenu téléchargé n'est jamais exécuté.
+"""
+import asyncio
+import html as _html
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import struct
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+HEADER = "🔍 Vérification des mods proposés"
+GM_REMINDER = ("Rappel pour les Game Masters : significativement bénéfique au RP, "
+               "sans impact négatif sur celui-ci, et cohérent avec l'univers Exitium Film.")
+PZ_APP_ID = 108600
+AUGUST_2026_TS = int(datetime(2026, 8, 1, tzinfo=timezone.utc).timestamp())
+MAX_MODS_PER_POST = 3
+COMMENTS_PER_PAGE = 50
+COMMENTS_PAGES = 2
+IA_YES_THRESHOLD = 0.7
+MAX_MOD_BYTES = 500_000_000
+MAX_FILES = 20_000
+DOWNLOAD_TIMEOUT_S = 300
+STEAM_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+STEAM_COMMENTS_URL = "https://steamcommunity.com/comment/PublishedFile_Public/render/{creator}/{mod_id}/"
+STEAM_PAGE_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"
+JEV_URL = "https://opencode.ai/inference/go/systemone/v1/systemone"
+AUDIO_EXTENSIONS = {".ogg", ".wav", ".mp3", ".flac", ".m4a", ".opus", ".bank", ".aac", ".wma"}
+MUSIC_NAME_RE = re.compile(
+    r"music|musique|song|radio|cassette|vinyl|theme|tune|melod|guitar|piano|jingle|track|soundtrack|bgm",
+    re.I)
+_LINK_RE = re.compile(
+    r"https?://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/?\?[^ \t\r\n<>]*",
+    re.I)
+_ID_RE = re.compile(r"[?&]id=(\d+)")
+
+
+def steam_link(mod_id) -> str:
+    return STEAM_PAGE_URL.format(mod_id=mod_id)
+
+
+def fiche_link(mod_id) -> str:
+    """Lien Markdown court vers la fiche, pour tenir dans 2 000 caractères."""
+    return f"[fiche]({steam_link(mod_id)})"
+
+
+def format_date(ts) -> str:
+    try:
+        return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%d/%m/%Y")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "date inconnue"
+
+
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def escape_external(text) -> str:
+    """Neutralise le Markdown et les liens d'un texte venu de Steam, sur une ligne."""
+    out = str(text).replace("\\", "\\\\")
+    for ch in "*_~`|>#[]()!":
+        out = out.replace(ch, "\\" + ch)
+    out = out.replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
+    out = re.sub(r"http", "http\u200b", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def extract_mod_ids(text) -> list:
+    """Identifiants numériques des liens Steam workshop/sharedfiles, dédoublonnés."""
+    ids = []
+    for link in _LINK_RE.findall(str(text or "")):
+        m = _ID_RE.search(link)
+        if m and m.group(1) not in ids:
+            ids.append(m.group(1))
+    return ids
+
+
+def _strip_tags(raw: str) -> str:
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+
+
+def parse_comments_html(comments_html: str) -> list:
+    """Commentaires [(date, texte)] ; seul un texte retrouvé mot pour mot dans la
+    page nettoyée est marqué vérifié."""
+    full = _strip_tags(comments_html or "")
+    out = []
+    for m in re.finditer(r'data-timestamp="(\d+)".*?commentthread_comment_text"[^>]*>(.*?)</div>',
+                         comments_html or "", re.S):
+        text = _strip_tags(m.group(2))
+        if text:
+            out.append({"timestamp": int(m.group(1)), "text": text, "verified": text in full})
+    return out
+
+
+@dataclass
+class Rule:
+    label: str
+    etat: str  # respectée / non respectée / non vérifiée
+    raison: str
+
+    def line(self) -> str:
+        return f"- {self.label} : {self.etat} — {self.raison}"
+
+
+@dataclass
+class ModSection:
+    title: str
+    mod_id: str
+    lines: list = field(default_factory=list)
+
+
+def mod_heading(title, mod_id) -> str:
+    return f"{escape_external(title or 'Mod sans titre')} ({mod_id})"
+
+
+def _detail_id(detail):
+    return detail.get("_id") or detail.get("publishedfileid") or ""
+
+
+def _num(value):
+    """Nombre lu sur une fiche Steam (entier ou chaîne numérique), sinon None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value)
+    return None
+
+
+def judge_updated(detail) -> Rule:
+    ts = _num(detail.get("time_updated"))
+    link = fiche_link(_detail_id(detail))
+    if not isinstance(ts, (int, float)):
+        return Rule("Mis à jour en août 2026 ou après", "non vérifiée",
+                    f"date de mise à jour illisible sur la fiche {link}")
+    if ts >= AUGUST_2026_TS:
+        return Rule("Mis à jour en août 2026 ou après", "respectée",
+                    f"dernière mise à jour le {format_date(ts)} {link}")
+    return Rule("Mis à jour en août 2026 ou après", "non respectée",
+                f"dernière mise à jour le {format_date(ts)}, avant août 2026 {link}")
+
+
+def judge_created(detail, now_ts) -> Rule:
+    ts = _num(detail.get("time_created"))
+    link = fiche_link(_detail_id(detail))
+    if not isinstance(ts, (int, float)):
+        return Rule("Créé il y a plus de 30 jours", "non vérifiée",
+                    f"date de création illisible sur la fiche {link}")
+    if now_ts - ts > 30 * 86400:
+        return Rule("Créé il y a plus de 30 jours", "respectée",
+                    f"créé le {format_date(ts)} {link}")
+    return Rule("Créé il y a plus de 30 jours", "non respectée",
+                f"créé le {format_date(ts)}, il y a 30 jours ou moins {link}")
+
+
+def _ogg_duration(path):
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        head = fh.read(65536)
+        rate = 0
+        i = head.find(b"\x01vorbis")
+        if i >= 0 and i + 16 <= len(head):
+            rate = struct.unpack("<I", head[i + 12:i + 16])[0]
+        elif b"OpusHead" in head:
+            rate = 48000
+        if not rate:
+            return None
+        fh.seek(max(0, size - 65536))
+        tail = fh.read()
+    j = tail.rfind(b"OggS")
+    if j < 0 or j + 14 > len(tail):
+        return None
+    granule = struct.unpack("<q", tail[j + 6:j + 14])[0]
+    return granule / rate if granule >= 0 else None
+
+
+def _wav_duration(path):
+    with open(path, "rb") as fh:
+        if fh.read(12)[:4] != b"RIFF":
+            return None
+        byte_rate = None
+        while True:
+            header = fh.read(8)
+            if len(header) < 8:
+                return None
+            kind, size = header[:4], struct.unpack("<I", header[4:])[0]
+            if kind == b"fmt ":
+                fmt = fh.read(min(size, 65536))
+                if len(fmt) >= 12:
+                    byte_rate = struct.unpack("<I", fmt[8:12])[0]
+                fh.seek(size - len(fmt) + (size & 1), os.SEEK_CUR)
+            elif kind == b"data":
+                if not byte_rate:
+                    return None
+                remaining = os.path.getsize(path) - fh.tell()
+                return min(size, max(0, remaining)) / byte_rate
+            else:
+                fh.seek(size + (size & 1), os.SEEK_CUR)
+
+
+def audio_duration_seconds(path):
+    """Durée Ogg/WAV lue dans l'en-tête ; None pour tout autre format (dont FMOD/MP3)."""
+    try:
+        with open(path, "rb") as fh:
+            magic = fh.read(4)
+    except OSError:
+        return None
+    try:
+        if magic == b"OggS":
+            return _ogg_duration(path)
+        if magic == b"RIFF":
+            return _wav_duration(path)
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def scan_audio_files(root):
+    """(fichiers audio signalés, limite dépassée). Aucun lien symbolique suivi."""
+    flagged, limited = [], False
+    count = total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+        for name in sorted(filenames):
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            count += 1
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                limited = True
+                continue
+            if count > MAX_FILES or total > MAX_MOD_BYTES:
+                limited = True
+                break
+            if os.path.splitext(name)[1].lower() in AUDIO_EXTENSIONS:
+                duration = audio_duration_seconds(path)
+                if duration is None or duration > 30 or MUSIC_NAME_RE.search(name):
+                    flagged.append(name)
+        if limited:
+            break
+    return flagged, limited
+
+
+def build_message(sections, excess_ids=()) -> str:
+    body = [HEADER]
+    for section in sections:
+        body.append(mod_heading(section.title, section.mod_id))
+        body.extend(section.lines)
+    for mod_id in excess_ids:
+        body.append(f"Mod {mod_id} : non vérifiée — limite de {MAX_MODS_PER_POST} mods par post dépassée")
+    lines = body
+    rendered = "\n".join(lines + [GM_REMINDER])
+    # D'abord les citations entre « », en gardant leur début (mot utile en tête).
+    for budget in (100, 60, 30):
+        if utf16_len(rendered) <= 2000:
+            break
+        def _shrink(match, budget=budget):
+            inner = match.group(1)
+            return "« " + (inner[:budget].rstrip() + "…") + " »" if len(inner) > budget + 1 else match.group(0)
+        lines = [re.sub(r"« (.*?) »", _shrink, line) for line in lines]
+        rendered = "\n".join(lines + [GM_REMINDER])
+    while utf16_len(rendered) > 2000:
+        # Raccourcit la plus longue ligne hors en-tête/rappel, puis borne sèchement.
+        if len(lines) < 2:
+            break
+        idx = max(range(1, len(lines)), key=lambda i: utf16_len(lines[i]))
+        if utf16_len(lines[idx]) <= 80:
+            break
+        lines[idx] = lines[idx][: max(40, utf16_len(lines[idx]) * 2 // 3)] + "…"
+        rendered = "\n".join(lines + [GM_REMINDER])
+    if utf16_len(rendered) > 2000:
+        budget = 2000 - utf16_len(GM_REMINDER) - 2
+        cut, used = [], 0
+        for line in lines:
+            if used + utf16_len(line) + 1 > budget:
+                break
+            cut.append(line)
+            used += utf16_len(line) + 1
+        rendered = "\n".join(cut + [GM_REMINDER])
+    return rendered[:2000] if utf16_len(rendered) <= 2000 else rendered
+
+
+def build_no_link_message() -> str:
+    return "\n".join([HEADER,
+                      "Aucun lien vers un mod Steam trouvé dans ce post : je n'ai aucun mod à vérifier.",
+                      GM_REMINDER])
+
+
+class ModChecker:
+    """Vérifie les posts d'un salon forum ; inactif sans salon réglé."""
+
+    def __init__(self, *, forum_id=None, api_key="", model="jev-1.16", daily_limit=30,
+                 db_path=None, logger=None, now_func=time.time, sleep_func=None,
+                 steam_details_url=STEAM_DETAILS_URL, steam_comments_url=STEAM_COMMENTS_URL,
+                 jev_url=JEV_URL, steamcmd_path="/usr/games/steamcmd", steam_login="anonymous",
+                 details_getter=None, comments_getter=None, ia_getter=None, music_getter=None,
+                 max_attempts=5, starter_tries=5, allowed_mentions=None, bot_user_id=None,
+                 temp_dir=None):
+        self.forum_id = int(forum_id) if str(forum_id or "").isdigit() else None
+        self.api_key = api_key or ""
+        self.model = model or "jev-1.16"
+        self.daily_limit = daily_limit if isinstance(daily_limit, int) and daily_limit > 0 else 30
+        here = os.path.dirname(os.path.abspath(__file__))
+        self.db_path = db_path or os.path.join(here, "discord-modcheck.sqlite3")
+        self.log = logger or logging.getLogger("pzm-discord-bot")
+        self._now = now_func
+        self._sleep = sleep_func or asyncio.sleep
+        self.steam_details_url, self.steam_comments_url, self.jev_url = (
+            steam_details_url, steam_comments_url, jev_url)
+        self.steamcmd_path, self.steam_login = steamcmd_path, steam_login or "anonymous"
+        self._details_getter = details_getter
+        self._comments_getter = comments_getter
+        self._ia_getter = ia_getter
+        self._music_getter = music_getter
+        self.max_attempts, self.starter_tries = max_attempts, starter_tries
+        self.allowed_mentions, self.bot_user_id = allowed_mentions, bot_user_id
+        self.temp_dir = temp_dir
+        self._lock = asyncio.Lock()
+        self._db_lock = threading.Lock()
+        self._db = None
+        self._activated_at = None
+
+    @property
+    def enabled(self):
+        return self.forum_id is not None
+
+    @classmethod
+    def from_env(cls, logger=None):
+        forum_raw = os.environ.get("DISCORD_BOT_MODCHECK_FORUM_ID", "").strip()
+        daily_raw = os.environ.get("DISCORD_BOT_MODCHECK_DAILY_LIMIT", "30").strip()
+        try:
+            daily = int(daily_raw)
+        except ValueError:
+            daily = 30
+        manager_dir = os.environ.get("PZ_MANAGER_DIR", "").rstrip("/")
+        db_path = (os.environ.get("DISCORD_BOT_MODCHECK_DB", "").strip()
+                   or (f"{manager_dir}/data/discord-modcheck.sqlite3" if manager_dir else None))
+        checker = cls(
+            forum_id=forum_raw if forum_raw.isdigit() else None,
+            api_key=os.environ.get("OPENCODE_API_KEY", "").strip(),
+            model=os.environ.get("DISCORD_BOT_MODCHECK_MODEL", "").strip() or "jev-1.16",
+            daily_limit=daily, db_path=db_path, logger=logger,
+            steamcmd_path=os.environ.get("STEAMCMD_PATH", "").strip() or "/usr/games/steamcmd",
+            steam_login=os.environ.get("STEAM_LOGIN", "").strip() or "anonymous")
+        if not checker.enabled:
+            checker.log.info("Vérification des mods proposés désactivée : salon forum non réglé "
+                             "(DISCORD_BOT_MODCHECK_FORUM_ID vide)")
+        return checker
+
+    # --- SQLite ---------------------------------------------------------------
+
+    def _connect(self):
+        if self._db is None:
+            parent = os.path.dirname(os.path.abspath(self.db_path))
+            os.makedirs(parent, exist_ok=True)
+            self._db = sqlite3.connect(self.db_path, check_same_thread=False)
+            with self._db_lock, self._db:
+                self._db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+                self._db.execute("CREATE TABLE IF NOT EXISTS posts (thread_id INTEGER PRIMARY KEY, "
+                                 "state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)")
+                self._db.execute("CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, "
+                                 "count INTEGER NOT NULL DEFAULT 0)")
+        return self._db
+
+    def close(self):
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+    def ensure_initialized(self):
+        db = self._connect()
+        with self._db_lock:
+            row = db.execute("SELECT value FROM meta WHERE key='activated_at'").fetchone()
+            if row is None:
+                self._activated_at = float(self._now())
+                with db:
+                    db.execute("INSERT INTO meta(key,value) VALUES('activated_at',?)",
+                               (repr(self._activated_at),))
+            else:
+                self._activated_at = float(row[0])
+        return self._activated_at
+
+    def _post_row(self, thread_id):
+        self.ensure_initialized()
+        with self._db_lock:
+            return self._db.execute("SELECT state, attempts FROM posts WHERE thread_id=?",
+                                     (int(thread_id),)).fetchone()
+
+    def is_done(self, thread_id) -> bool:
+        row = self._post_row(thread_id)
+        return bool(row and row[0] == "done")
+
+    def _mark(self, thread_id, state, bump_attempts=False):
+        self.ensure_initialized()
+        with self._db_lock, self._db:
+            if bump_attempts:
+                self._db.execute("INSERT INTO posts(thread_id,state,attempts) VALUES(?,?,1) "
+                                 "ON CONFLICT(thread_id) DO UPDATE SET state=excluded.state, "
+                                 "attempts=attempts+1", (int(thread_id), state))
+            else:
+                self._db.execute("INSERT INTO posts(thread_id,state,attempts) VALUES(?,?,0) "
+                                 "ON CONFLICT(thread_id) DO UPDATE SET state=excluded.state",
+                                 (int(thread_id), state))
+
+    def _reserve_ai_mod(self) -> bool:
+        self.ensure_initialized()
+        day = datetime.fromtimestamp(float(self._now()), timezone.utc).strftime("%Y-%m-%d")
+        with self._db_lock, self._db:
+            row = self._db.execute("SELECT count FROM ai_usage WHERE day=?", (day,)).fetchone()
+            used = row[0] if row else 0
+            if used >= self.daily_limit:
+                return False
+            self._db.execute("INSERT INTO ai_usage(day,count) VALUES(?,1) "
+                             "ON CONFLICT(day) DO UPDATE SET count=count+1", (day,))
+            return True
+
+    # --- Steam / IA (synchrones, exécutés hors boucle) ------------------------
+
+    def _post_form(self, url, data):
+        request = urllib.request.Request(
+            url, urllib.parse.urlencode(data).encode(),
+            {"User-Agent": "pzmanager-discord-bot/1.0"}, method="POST")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+
+    def _fetch_details_sync(self, mod_id):
+        data = {"itemcount": 1, "publishedfileids[0]": str(mod_id)}
+        payload = self._post_form(self.steam_details_url, data)
+        details = payload.get("response", {}).get("publishedfiledetails") or []
+        return details[0] if details else None
+
+    def _fetch_comments_sync(self, creator, mod_id):
+        comments, total = [], None
+        for page in range(COMMENTS_PAGES):
+            url = self.steam_comments_url.format(creator=creator, mod_id=mod_id)
+            payload = self._post_form(url, {"start": page * COMMENTS_PER_PAGE,
+                                            "count": COMMENTS_PER_PAGE})
+            total = payload.get("total_count", 0)
+            comments.extend(c for c in parse_comments_html(payload.get("comments_html", ""))
+                            if c["verified"])
+            if total is not None and len(comments) >= total:
+                break
+            if page == 0 and total is not None and total <= COMMENTS_PER_PAGE:
+                break
+        return comments
+
+    def _ask_jev_sync(self, state, questions):
+        body = json.dumps({"model": self.model, "state": state,
+                           "questions": questions}).encode()
+        request = urllib.request.Request(
+            self.jev_url, body,
+            {"Authorization": f"Bearer {self.api_key}",
+             "User-Agent": "pzmanager-discord-bot/1.0",
+             "Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                payload = json.loads(response.read().decode("utf-8", "replace"))
+        except Exception as exc:  # jamais la clé ni le corps dans l'erreur relevée
+            raise RuntimeError(f"IA indisponible ({type(exc).__name__})") from None
+        answers = payload.get("answers") or {}
+        out = {}
+        for qid in questions:
+            value = (answers.get(qid) or {}).get("noul")
+            out[qid] = value if isinstance(value, (int, float)) else None
+        return out
+
+    async def _download_and_scan_sync(self, mod_id):
+        """Télécharge hors des dossiers du jeu (dossier temporaire retiré ensuite)."""
+        login = self.steam_login
+        if "\n" in login or '"' in login:
+            raise RuntimeError("STEAM_LOGIN invalide")
+        temp_root = tempfile.mkdtemp(prefix="pz-modcheck-", dir=self.temp_dir)
+        try:
+            install_dir = os.path.join(temp_root, "install")
+            os.makedirs(install_dir)
+            script = os.path.join(temp_root, "runscript")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write("\n".join([
+                    f'force_install_dir "{install_dir}"',
+                    f'login "{login}"',
+                    f'workshop_download_item "{PZ_APP_ID}" "{mod_id}"',
+                    "quit", ""]))
+            os.chmod(script, 0o600)
+            child_env = {k: v for k, v in os.environ.items()
+                         if k not in ("OPENCODE_API_KEY", "DISCORD_BOT_TOKEN")}
+            proc = await asyncio.create_subprocess_exec(
+                self.steamcmd_path, "+runscript", script,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True, env=child_env)
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=DOWNLOAD_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(proc.pid, sig)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+                await proc.wait()
+                raise RuntimeError("steamcmd : délai dépassé") from None
+            if proc.returncode != 0:
+                raise RuntimeError(f"steamcmd : code {proc.returncode}")
+            mod_dir = os.path.join(install_dir, "steamapps/workshop/content",
+                                   str(PZ_APP_ID), str(mod_id))
+            if os.path.islink(mod_dir) or not os.path.isdir(mod_dir):
+                raise RuntimeError("steamcmd : dossier du mod absent")
+            return await asyncio.to_thread(scan_audio_files, mod_dir)
+        finally:
+            if os.path.isdir(temp_root):
+                await asyncio.to_thread(shutil.rmtree, temp_root, ignore_errors=True)
+
+    # --- Évaluation d'un mod ----------------------------------------------------
+
+    def _citation(self, comment, mod_id, budget=160):
+        text = str(comment.get("text", ""))
+        if len(text) > budget:
+            text = text[:budget].rstrip() + "…"
+        return f"« {escape_external(text)} » ({format_date(comment.get('timestamp'))}, {fiche_link(mod_id)})"
+
+    async def _judge_functional(self, mod_id, detail) -> Rule:
+        label = "Compatible Build 42 et fonctionnel"
+        updated = _num(detail.get("time_updated"))
+        try:
+            if self._comments_getter:
+                comments = self._comments_getter(detail.get("creator"), mod_id, detail)
+            else:
+                comments = await asyncio.to_thread(
+                    self._fetch_comments_sync, detail.get("creator"), mod_id)
+        except Exception as exc:
+            self.log.warning("Mod %s : commentaires Steam illisibles (%s)", mod_id, type(exc).__name__)
+            return Rule(label, "non vérifiée", f"commentaires Steam illisibles {fiche_link(mod_id)}")
+        fresh = [c for c in comments if isinstance(c.get("timestamp"), (int, float))
+                 and isinstance(updated, (int, float)) and c["timestamp"] > updated
+                 and c.get("verified", True)]
+        if not fresh:
+            return Rule(label, "non vérifiée",
+                        f"aucun commentaire postérieur à la dernière mise à jour le "
+                        f"{format_date(updated)} {fiche_link(mod_id)}")
+        if not self.api_key and not self._ia_getter:
+            return Rule(label, "non vérifiée", "clé IA absente")
+        if not self._reserve_ai_mod():
+            return Rule(label, "non vérifiée", "plafond quotidien de vérifications IA atteint")
+        tags = [t.get("tag") if isinstance(t, dict) else t
+                for t in (detail.get("tags") or [])]
+        tags = [t for t in tags if t]
+        broken, works, ambiguous = [], [], []
+        for comment in fresh:
+            version_labels = ", ".join(str(t) for t in tags if "uild" in str(t)) or "aucune étiquette de version"
+            state = (f"Mod : {detail.get('title', '')}\nVersion cherchée : Build 42\n"
+                     f"Étiquettes de version de la fiche : {version_labels}\n"
+                     f"Date du commentaire : {format_date(comment.get('timestamp'))}\n"
+                     f"Commentaire : {str(comment.get('text', ''))[:2000]}")
+            questions = {
+                "casse": {"type": "noul", "instructions":
+                          "Ce commentaire signale-t-il clairement, pour la Build 42, que le mod "
+                          "ne fonctionne pas en Build 42 ? Réponds oui seulement si le commentaire "
+                          "concerne clairement la Build 42 ; s'il concerne la Build 41 ou si sa "
+                          "version ne se déduit pas, réponds non."},
+                "marche": {"type": "noul", "instructions":
+                           "Ce commentaire dit-il clairement que le mod fonctionne en Build 42 ? "
+                           "Réponds oui seulement si le commentaire concerne clairement la Build 42 ; "
+                           "s'il concerne la Build 41 ou si sa version ne se déduit pas, réponds non."}}
+            try:
+                if self._ia_getter:
+                    answers = self._ia_getter(state, questions)
+                else:
+                    answers = await asyncio.to_thread(self._ask_jev_sync, state, questions)
+            except Exception as exc:
+                self.log.warning("Mod %s : appel IA échoué (%s)", mod_id, type(exc).__name__)
+                cites = " ; ".join(self._citation(c, mod_id) for c in fresh[:2])
+                return Rule(label, "non vérifiée", f"réponse IA indisponible ou incomplète ; {cites}")
+            p_broken, p_works = answers.get("casse"), answers.get("marche")
+            if not all(isinstance(p, (int, float)) and 0 <= p <= 1 for p in (p_broken, p_works)):
+                cites = " ; ".join(self._citation(c, mod_id) for c in fresh[:2])
+                return Rule(label, "non vérifiée", f"réponse IA incomplète ; {cites}")
+            is_broken, is_works = p_broken >= IA_YES_THRESHOLD, p_works >= IA_YES_THRESHOLD
+            if is_broken and is_works:
+                ambiguous.append(comment)
+            elif is_broken:
+                broken.append(comment)
+            elif is_works:
+                works.append(comment)
+        def cites(items):
+            return " ; ".join(self._citation(c, mod_id) for c in items[:2])
+        if ambiguous:
+            return Rule(label, "non vérifiée", f"commentaire douteux pour la Build 42 ; {cites(ambiguous)}")
+        if broken and works:
+            return Rule(label, "non vérifiée",
+                        f"commentaires contradictoires pour la Build 42 ; {cites(broken + works)}")
+        if broken:
+            return Rule(label, "non respectée", f"commentaire(s) signalant une panne en Build 42 ; {cites(broken)}")
+        if works:
+            return Rule(label, "respectée", f"commentaire(s) confirmant le fonctionnement en Build 42 ; {cites(works)}")
+        return Rule(label, "non vérifiée",
+                    f"aucun commentaire ne permet de conclure pour la Build 42 ; {cites(fresh)}")
+
+    async def _judge_music(self, mod_id, detail) -> Rule:
+        label = "Sans musique"
+        size = _num(detail.get("file_size"))
+        if size is None or size <= 0:
+            return Rule(label, "non vérifiée", f"taille du mod illisible, téléchargement non tenté {fiche_link(mod_id)}")
+        if size > MAX_MOD_BYTES:
+            return Rule(label, "non vérifiée", f"mod trop volumineux ({int(size)} octets), téléchargement non tenté {fiche_link(mod_id)}")
+        try:
+            if self._music_getter:
+                result = self._music_getter(mod_id, detail)
+                if asyncio.iscoroutine(result):
+                    result = await result
+                flagged, limited = result if isinstance(result, tuple) else (result, False)
+            else:
+                flagged, limited = await self._download_and_scan_sync(mod_id)
+        except Exception as exc:
+            self.log.warning("Mod %s : téléchargement échoué (%s)", mod_id, type(exc).__name__)
+            return Rule(label, "non vérifiée", f"téléchargement ou lecture du mod échoué {fiche_link(mod_id)}")
+        if limited:
+            return Rule(label, "non vérifiée", f"limites de taille, de nombre de fichiers ou de temps dépassées {fiche_link(mod_id)}")
+        if flagged:
+            shown = ", ".join(escape_external(name) for name in flagged[:3])
+            extra = f" (+{len(flagged) - 3} autres)" if len(flagged) > 3 else ""
+            return Rule(label, "non vérifiée",
+                        f"fichier(s) audio de plus de 30 s, illisible(s) ou nommé(s) comme une musique : {shown}{extra} {fiche_link(mod_id)}")
+        return Rule(label, "respectée", f"aucun fichier audio signalé dans le contenu téléchargé {fiche_link(mod_id)}")
+
+    async def evaluate_mod(self, mod_id) -> ModSection:
+        try:
+            if self._details_getter:
+                detail = self._details_getter(mod_id)
+            else:
+                detail = await asyncio.to_thread(self._fetch_details_sync, mod_id)
+        except Exception as exc:
+            self.log.warning("Mod %s : fiche Steam illisible (%s)", mod_id, type(exc).__name__)
+            detail = None
+        if not isinstance(detail, dict) or detail.get("result") not in (1, None) or not detail:
+            section = ModSection(f"Mod {mod_id}", mod_id)
+            for label in ("Compatible Build 42 et fonctionnel", "Mis à jour en août 2026 ou après",
+                          "Créé il y a plus de 30 jours", "Sans musique"):
+                section.lines.append(Rule(label, "non vérifiée",
+                                          f"fiche Steam illisible {fiche_link(mod_id)}").line())
+            return section
+        detail = dict(detail, _id=str(mod_id))
+        title = detail.get("title") or f"Mod {mod_id}"
+        if "children" in detail:
+            section = ModSection(title, mod_id)
+            section.lines.append(f"- Mod {mod_id} : non vérifiée — collection, pas un mod {fiche_link(mod_id)}")
+            return section
+        app_id = detail.get("consumer_app_id")
+        if app_id is not None and str(app_id) != str(PZ_APP_ID):
+            section = ModSection(title, mod_id)
+            section.lines.append(f"- Mod {mod_id} : non vérifiée — pas un mod de Project Zomboid "
+                                 f"(app {app_id}) {fiche_link(mod_id)}")
+            return section
+        if app_id is None:
+            section = ModSection(title, mod_id)
+            section.lines.append(f"- Mod {mod_id} : non vérifiée — fiche Steam illisible {fiche_link(mod_id)}")
+            return section
+        section = ModSection(title, mod_id)
+        section.lines.append((await self._judge_functional(mod_id, detail)).line())
+        section.lines.append(judge_updated(detail).line())
+        section.lines.append(judge_created(detail, float(self._now())).line())
+        section.lines.append((await self._judge_music(mod_id, detail)).line())
+        return section
+
+    # --- Traitement d'un post ---------------------------------------------------
+
+    def _thread_created_ts(self, thread):
+        created = getattr(thread, "created_at", None)
+        if isinstance(created, (int, float)):
+            return float(created)
+        if created is not None and hasattr(created, "timestamp"):
+            try:
+                return float(created.timestamp())
+            except (OSError, OverflowError, ValueError):
+                pass
+        return float(self._now())
+
+    def _is_forum_thread(self, thread) -> bool:
+        parent_id = getattr(thread, "parent_id", None)
+        if parent_id is not None:
+            return int(parent_id) == self.forum_id
+        parent = getattr(thread, "parent", None)
+        return int(getattr(parent, "id", self.forum_id)) == self.forum_id
+
+    async def _existing_bot_reply(self, thread) -> bool:
+        try:
+            history = thread.history(limit=100)
+        except Exception:
+            return False
+        try:
+            async for message in history:
+                content = str(getattr(message, "content", "") or "")
+                if HEADER not in content:
+                    continue
+                author = getattr(message, "author", None)
+                if self.bot_user_id is not None:
+                    if getattr(author, "id", None) == self.bot_user_id:
+                        return True
+                elif getattr(author, "bot", False):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    async def _starter_content(self, thread):
+        for try_index in range(max(1, self.starter_tries)):
+            message = None
+            try:
+                if hasattr(thread, "fetch_message"):
+                    message = await thread.fetch_message(thread.id)
+                else:
+                    message = getattr(thread, "start_message", None) or getattr(thread, "starter_message", None)
+            except Exception:
+                message = None
+            if message is not None and hasattr(message, "content"):
+                return str(message.content or "")
+            if try_index + 1 < self.starter_tries:
+                await self._sleep(min(2 ** try_index, 8))
+        return None
+
+    async def _send(self, thread, content):
+        if self.allowed_mentions is not None:
+            await thread.send(content, allowed_mentions=self.allowed_mentions)
+        else:
+            await thread.send(content)
+
+    async def process_thread(self, thread) -> str:
+        """handled (répondu ou déjà répondu), pending (échec borné), skipped, ignored."""
+        if not self.enabled or not self._is_forum_thread(thread):
+            return "ignored"
+        thread_id = int(thread.id)
+        async with self._lock:
+            self.ensure_initialized()
+            row = self._post_row(thread_id)
+            if row and row[0] == "done":
+                return "handled"
+            existed_before = row is not None
+            attempts_before = row[1] if row else 0
+            if attempts_before >= self.max_attempts:
+                self.log.warning("Post %s : nombre maximal d'essais (%s) atteint, abandon journalisé",
+                                 thread_id, self.max_attempts)
+                return "pending"
+            if self._thread_created_ts(thread) < self._activated_at:
+                self._mark(thread_id, "done")
+                return "skipped"
+            if not existed_before:
+                self._mark(thread_id, "pending")
+            if existed_before and await self._existing_bot_reply(thread):
+                self._mark(thread_id, "done")
+                return "handled"
+            content = await self._starter_content(thread)
+            if content is None:
+                self._mark(thread_id, "pending", bump_attempts=True)
+                self.log.warning("Post %s : premier message introuvable après essais bornés", thread_id)
+                return "pending"
+            text = f"{getattr(thread, 'name', '') or ''}\n{content}"
+            mod_ids = extract_mod_ids(text)
+            try:
+                if not mod_ids:
+                    message = build_no_link_message()
+                else:
+                    sections = [await self.evaluate_mod(mid) for mid in mod_ids[:MAX_MODS_PER_POST]]
+                    message = build_message(sections, mod_ids[MAX_MODS_PER_POST:])
+                await self._send(thread, message)
+            except Exception as exc:
+                self._mark(thread_id, "pending", bump_attempts=True)
+                self.log.warning("Post %s : envoi de la vérification échoué (%s)", thread_id, type(exc).__name__)
+                return "pending"
+            self._mark(thread_id, "done")
+            return "handled"
+
+    async def handle_thread_create(self, thread) -> str:
+        return await self.process_thread(thread)
+
+    @staticmethod
+    def _thread_list(result):
+        if isinstance(result, tuple):
+            result = result[0] if result else []
+        return list(result or [])
+
+    async def catch_up(self, forum) -> int:
+        """Reprise des posts créés pendant l'arrêt, archivés compris. Une à la fois."""
+        if not self.enabled or forum is None:
+            return 0
+        self.ensure_initialized()
+        threads, seen = [], set()
+        for fetcher in ("fetch_active_threads", "fetch_archived_threads"):
+            method = getattr(forum, fetcher, None)
+            if method is None:
+                continue
+            try:
+                result = await method() if fetcher == "fetch_active_threads" else await method(limit=100)
+            except TypeError:
+                try:
+                    result = await method()
+                except Exception as exc:
+                    self.log.warning("Rattrapage des posts : lecture %s échouée (%s)", fetcher, type(exc).__name__)
+                    continue
+            except Exception as exc:
+                self.log.warning("Rattrapage des posts : lecture %s échouée (%s)", fetcher, type(exc).__name__)
+                continue
+            for thread in self._thread_list(result):
+                if int(thread.id) not in seen:
+                    seen.add(int(thread.id))
+                    threads.append(thread)
+        threads.sort(key=lambda t: self._thread_created_ts(t))
+        handled = 0
+        for thread in threads:
+            try:
+                if await self.process_thread(thread) == "handled":
+                    handled += 1
+            except Exception as exc:
+                self.log.warning("Post %s : rattrapage échoué (%s)", getattr(thread, "id", "?"), type(exc).__name__)
+        return handled
