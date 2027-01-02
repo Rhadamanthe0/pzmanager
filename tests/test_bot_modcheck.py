@@ -4,11 +4,15 @@ Aucun réseau externe : seuls des serveurs HTTP locaux éphémères et des
 exécutables factices créés dans le dossier temporaire du test.
 """
 import asyncio
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import logging
 import os
+import signal
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -79,20 +83,36 @@ class FakeMessage:
         self.author = SimpleNamespace(id=author_id, bot=bot)
 
 
+class FakeNotFound(Exception):
+    status = 404
+
+
+def snowflake_id(ts):
+    return (int(ts * 1000) - 1420070400000) << 22
+
+
 class FakeThread:
     def __init__(self, thread_id=42, content="voir " + link(111), created=NOW + 10,
-                 forum_id=777, name="Proposition"):
+                 forum_id=777, name="Proposition", parent=None):
         self.id = thread_id
         self.name = name
         self.parent_id = forum_id
+        self.parent = parent
         self.created_at = datetime.fromtimestamp(created, timezone.utc)
         self._content = content
         self.sent, self.send_kwargs, self.fetch_calls = [], [], 0
         self.messages, self.fetch_failures, self.fail_send = [], 0, False
         self.history_error = False
+        self.fetch_exc = None
+
+    @property
+    def jump_url(self):
+        return f"https://discord.com/channels/111222/{self.id}"
 
     async def fetch_message(self, message_id):
         self.fetch_calls += 1
+        if self.fetch_exc is not None:
+            raise self.fetch_exc
         if self.fetch_failures > 0:
             self.fetch_failures -= 1
             raise RuntimeError("message pas encore là")
@@ -122,22 +142,50 @@ class FakeThread:
         return self.messages[-1]
 
 
+class FakeGuild:
+    """Imite guild.active_threads() : tous les fils actifs du serveur."""
+
+    def __init__(self, owner):
+        self._owner = owner
+
+    async def active_threads(self):
+        if self._owner.active_error:
+            raise RuntimeError("fils actifs illisibles")
+        return list(self._owner._active) + list(self._owner._other_active)
+
+
 class FakeForum:
-    def __init__(self, active=(), archived=()):
+    """Imite les API réelles : pas de fetch_active_threads/archived_threads."""
+
+    def __init__(self, active=(), archived=(), forum_id=777, other_active=(),
+                 active_error=False, archived_fail_page=None):
+        self.id = forum_id
         self._active, self._archived = list(active), list(archived)
+        self._other_active = list(other_active)
+        self.active_error = active_error
+        self.archived_fail_page = archived_fail_page
         self.archived_calls = []
+        self.guild = FakeGuild(self)
 
-    async def fetch_active_threads(self):
-        return list(self._active)
-
-    async def fetch_archived_threads(self, limit=100, before=None):
+    def archived_threads(self, limit=100, before=None):
         self.archived_calls.append((limit, before))
+        return self._archived_gen(limit, before)
+
+    async def _archived_gen(self, limit, before):
         pool = list(self._archived)
         if isinstance(before, datetime):
             pool = [t for t in pool if t.created_at < before]
         elif isinstance(before, int):
             pool = [t for t in pool if t.id < before]
-        return pool[:limit]
+        if limit is not None:
+            pool = pool[:limit]
+        page = 0
+        for start in range(0, len(pool), 100):
+            if self.archived_fail_page is not None and page == self.archived_fail_page:
+                raise RuntimeError("page archivée en échec")
+            for thread in pool[start:start + 100]:
+                yield thread
+            page += 1
 
 
 class LogCapture(logging.Handler):
@@ -678,7 +726,7 @@ class Posts(ModcheckCase):
         threads = [FakeThread(thread_id=2000 + i, created=NOW + 1 + i) for i in range(105)]
         forum = FakeForum(archived=list(reversed(threads)))
         run(checker.catch_up(forum))
-        self.assertGreaterEqual(len(forum.archived_calls), 2)
+        self.assertTrue(any(limit is None for limit, _before in forum.archived_calls))
         self.assertEqual(sum(len(t.sent) for t in threads), 105)
 
     def test_reponse_existante_au_dela_de_100_messages(self):
@@ -702,6 +750,459 @@ class Posts(ModcheckCase):
         self.assertEqual(run(checker.process_thread(thread)), "pending")
         self.assertEqual(thread.sent, [])
         self.assertFalse(checker.is_done(thread.id))
+
+
+def forum_with(active=(), archived=(), **kw):
+    forum = FakeForum(active=tuple(active), archived=tuple(archived), **kw)
+    for thread in list(active) + list(archived):
+        thread.parent = forum
+    return forum
+
+
+def duplicate_line(message):
+    for line in message.splitlines():
+        if line.startswith(f"- {modcheck.DUPLICATE_LABEL}"):
+            return line
+    return ""
+
+
+class Doublons(ModcheckCase):
+    def test_doublon_id_page2_archivee_admis(self):
+        fillers = [FakeThread(thread_id=1000 + i, name=f"Remplissage {i}", content="rien")
+                   for i in range(100)]
+        target = FakeThread(thread_id=900, name="[ADMIS] Titre Sans Rapport",
+                            content="voir " + link(222))
+        current = FakeThread(thread_id=5000, name="Nouveau Mod", content="voir " + link(222))
+        forum = forum_with(active=[current], archived=fillers + [target])
+        checker = self.make_checker()
+        self.assertEqual(run(checker.process_thread(current)), "handled")
+        self.assertEqual(len(current.sent), 1)
+        line = duplicate_line(current.sent[0])
+        self.assertIn("non respectée — déjà proposé", line)
+        self.assertIn("Titre Sans Rapport", line)
+        self.assertIn("(admis, même mod Steam : 222)", line)
+        self.assertIn(f"]({target.jump_url})", line)
+
+    def test_doublon_nom_normalise_certain(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] [B42] Café Déjà Vu!", content="pas de lien")
+        current = FakeThread(thread_id=20, name="cafe deja vu", content="aucun lien non plus")
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("déjà proposé", line)
+        self.assertIn("(admis, même nom)", line)
+
+    def test_meme_nom_autre_lien_possible(self):
+        old = FakeThread(thread_id=10, name="Super Mod Alpha", content=link(111))
+        current = FakeThread(thread_id=20, name="super mod alpha", content=link(222))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("non vérifiée — doublon possible", line)
+        self.assertIn("même nom, lien Steam différent", line)
+        self.assertNotIn("déjà proposé", line)
+
+    def test_meme_nom_premier_message_illisible_possible(self):
+        old = FakeThread(thread_id=10, name="Super Mod Alpha", content=link(111))
+        old.fetch_exc = RuntimeError("boom")
+        current = FakeThread(thread_id=20, name="super mod alpha", content=link(222))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("non vérifiée — doublon possible", line)
+        self.assertIn("même nom, lien non lu", line)
+        self.assertNotIn("déjà proposé", line)
+        self.assertIn("lecture du salon incomplète", line)
+
+        # Sans lien dans le nouveau post, l'absence est établie de son côté : certain.
+        old2 = FakeThread(thread_id=11, name="Super Mod Alpha", content=link(111))
+        old2.fetch_exc = RuntimeError("boom")
+        current2 = FakeThread(thread_id=21, name="super mod alpha", content="pas de lien")
+        forum_with(active=[current2], archived=[old2])
+        checker2 = self.make_checker(db_path=str(self.tmp / "illisible2.sqlite3"))
+        run(checker2.process_thread(current2))
+        line2 = duplicate_line(current2.sent[0])
+        self.assertIn("déjà proposé", line2)
+        self.assertIn("(sans marque, même nom)", line2)
+
+    def test_liens_communs_certain_seulement_si_inclus(self):
+        """Une dépendance citée par deux posts de mods différents n'est pas un doublon certain."""
+        certain = "non respectée — déjà proposé"
+        possible = "non vérifiée — doublon possible"
+        cas = [
+            ("dépendance commune", (111, 999), (222, 999), None, possible,
+             "liens Steam en partie communs : 999)"),
+            ("liens identiques", (111, 999), (999, 111), None, certain, "même mod Steam : 999, 111)"),
+            ("ancien inclus dans le nouveau", (111,), (111, 999), None, certain, "même mod Steam : 111)"),
+            ("nouveau inclus dans l'ancien", (111, 999), (111,), None, certain, "même mod Steam : 111)"),
+            ("ancien message illisible", (111, 999), (222, 999), RuntimeError("boom"), possible,
+             "liens Steam en partie communs : 999)"),
+            ("ancien illisible, nouveau inclus dans le connu", (111, 999), (999,), RuntimeError("boom"),
+             certain, "même mod Steam : 999)"),
+            ("cinq liens communs", (1, 2, 3, 4, 5), (1, 2, 3, 4, 5), None, certain,
+             "même mod Steam : 1, 2, 3 (+2))"),
+            ("partiel à quatre liens communs", (1, 2, 3, 4, 5), (1, 2, 3, 4, 6), None, possible,
+             "liens Steam en partie communs : 1, 2, 3 (+1))"),
+        ]
+        for index, (nom, old_ids, new_ids, erreur, verdict, detail) in enumerate(cas):
+            with self.subTest(nom):
+                # Message illisible : seul le lien du titre est connu.
+                titre = link(999) if erreur else "Ancien Mod"
+                old = FakeThread(thread_id=10, name=titre, content=" ".join(map(link, old_ids)))
+                old.fetch_exc = erreur
+                current = FakeThread(thread_id=20, name="Tout Autre", content=" ".join(map(link, new_ids)))
+                forum_with(active=[current], archived=[old])
+                checker = self.make_checker(db_path=str(self.tmp / f"communs{index}.sqlite3"))
+                run(checker.process_thread(current))
+                line = duplicate_line(current.sent[0])
+                self.assertIn(verdict, line)
+                self.assertIn(detail, line)
+
+    def test_nom_proche_possible_jamais_certain(self):
+        old = FakeThread(thread_id=10, name="Cartes Superbes Pour Paris", content=link(111))
+        current = FakeThread(thread_id=20, name="Cartes Superbe Pour Paris", content=link(222))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("doublon possible", line)
+        self.assertIn("nom proche", line)
+        self.assertNotIn("déjà proposé", line)
+
+    def test_nom_contenu_possible(self):
+        old = FakeThread(thread_id=10, name="Paris Mod", content=link(111))
+        current = FakeThread(thread_id=20, name="Les Cartes Paris Mod Extra", content=link(222))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("doublon possible", line)
+
+    def test_aucun_doublon_et_exclusions(self):
+        old = FakeThread(thread_id=10, name="Ancien Autre", content=link(999))
+        newer = FakeThread(thread_id=30, name="Proposition", content=link(111))
+        other_salon = FakeThread(thread_id=15, name="Proposition", content=link(111),
+                                 forum_id=123)
+        current = FakeThread(thread_id=20, name="Proposition", content=link(111))
+        forum_with(active=[current, newer], archived=[old], other_active=[other_salon])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("respectée — aucun post antérieur avec le même lien Steam ou un nom proche",
+                      line)
+
+    def test_etats_refuse_autre_marque_sans_marques(self):
+        cas = [
+            ("[REFUSÉ] Ancien Mod", "(refusé, même mod Steam : 111)"),
+            ("[B42] Ancien Mod", "(marqué B42, même mod Steam : 111)"),
+            ("Ancien Mod", "(sans marque, même mod Steam : 111)"),
+        ]
+        for index, (old_name, attendu) in enumerate(cas):
+            with self.subTest(old_name=old_name):
+                old = FakeThread(thread_id=10, name=old_name, content=link(111))
+                current = FakeThread(thread_id=20, name="Tout Autre", content=link(111))
+                forum_with(active=[current], archived=[old])
+                checker = self.make_checker(db_path=str(self.tmp / f"etat{index}.sqlite3"))
+                run(checker.process_thread(current))
+                self.assertIn(attendu, duplicate_line(current.sent[0]))
+
+    def test_echec_page2_et_fils_actifs_incomplet(self):
+        fillers = [FakeThread(thread_id=1000 + i, name=f"Remplissage {i}", content="rien")
+                   for i in range(101)]
+        current = FakeThread(thread_id=5000, name="Nouveau", content=link(111))
+        forum_with(active=[current], archived=fillers)
+        forum = current.parent
+        forum.archived_fail_page = 1
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("non vérifiée — je n'ai pas pu lire tous les posts du salon", line)
+        self.assertNotIn("aucun post antérieur", line)
+
+        active_current = FakeThread(thread_id=6000, name="Nouveau Deux", content=link(111))
+        forum2 = forum_with(active=[active_current], active_error=True)
+        checker2 = self.make_checker(db_path=str(self.tmp / "actifs.sqlite3"))
+        run(checker2.process_thread(active_current))
+        line2 = duplicate_line(active_current.sent[0])
+        self.assertIn("je n'ai pas pu lire tous les posts du salon", line2)
+        self.assertNotIn("aucun post antérieur", line2)
+
+    def test_echec_premier_message_incomplet_et_doublon_trouve(self):
+        bad = FakeThread(thread_id=10, name="Illisible", content="cache")
+        bad.fetch_exc = RuntimeError("boom")
+        good = FakeThread(thread_id=11, name="Ancien Bon", content=link(222))
+        current = FakeThread(thread_id=20, name="Nouveau", content=link(222))
+        forum_with(active=[current], archived=[bad, good])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("déjà proposé", line)
+        self.assertIn("lecture du salon incomplète", line)
+        starters = dict(checker._connect(starters_only=True).execute(
+            "SELECT thread_id, mod_ids FROM starters").fetchall())
+        self.assertNotIn(10, starters)
+        self.assertIn(11, starters)
+
+    def test_echec_premier_message_seul_jamais_respectee(self):
+        bad = FakeThread(thread_id=10, name="Illisible", content="cache")
+        bad.fetch_exc = RuntimeError("boom")
+        current = FakeThread(thread_id=20, name="Nouveau", content=link(111))
+        forum_with(active=[current], archived=[bad])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("je n'ai pas pu lire tous les posts du salon", line)
+        self.assertNotIn("respectée —", line)
+
+    def test_delai_depasse_garde_doublon_trouve(self):
+        """Une lecture bloquée (débit limité par Discord) est coupée par le délai réel."""
+        async def blocked_fetch(message_id):
+            await asyncio.Event().wait()
+
+        for name, attendu in (("Ancien", "non respectée — déjà proposé"), (None, "je n'ai pas pu lire")):
+            with self.subTest(attendu=attendu):
+                blocked = FakeThread(thread_id=11, name="Bloqué", content="rien")
+                blocked.fetch_message = blocked_fetch
+                archived = [blocked]
+                if name:
+                    archived.insert(0, FakeThread(thread_id=10, name=name, content=link(222)))
+                current = FakeThread(thread_id=20, name="Nouveau", content=link(222))
+                forum_with(active=[current], archived=archived)
+                checker = self.make_checker(duplicate_timeout_s=0.2,
+                                            db_path=str(self.tmp / f"delai-{name}.sqlite3"))
+                self.assertEqual(run(checker.process_thread(current)), "handled")
+                line = duplicate_line(current.sent[0])
+                self.assertIn(attendu, line)
+                self.assertNotIn(": respectée", line)
+                if name:
+                    self.assertIn("lecture du salon incomplète", line)
+                self.assertIn("Sans musique", current.sent[0])
+                self.assertIn("Game Masters", current.sent[0])
+
+    def test_cache_pas_de_relecture_et_marque_actualisee(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] Ancien", content=link(111))
+        current = FakeThread(thread_id=20, name="Nouveau", content=link(111))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        self.assertEqual(old.fetch_calls, 1)
+        self.assertIn("(admis, même mod Steam : 111)", duplicate_line(current.sent[0]))
+        # Le premier message change et devient illisible : le cache doit suffire,
+        # et la marque vient du titre relu dans la liste.
+        old.name = "[REFUSÉ] Ancien"
+        old._content = link(999)
+        old.fetch_exc = RuntimeError("ne doit pas être relu")
+        current2 = FakeThread(thread_id=21, name="Nouveau Deux", content=link(111))
+        current2.parent = current.parent
+        current2._content = link(111)
+        forum = current.parent
+        forum._active.append(current2)
+        run(checker.process_thread(current2))
+        self.assertEqual(old.fetch_calls, 1)
+        self.assertIn("(refusé, même mod Steam : 111)", duplicate_line(current2.sent[0]))
+
+    def test_echec_non_mis_en_cache_puis_relu(self):
+        bad = FakeThread(thread_id=10, name="Ancien", content=link(111))
+        bad.fetch_exc = RuntimeError("boom")
+        current = FakeThread(thread_id=20, name="Nouveau", content=link(222))
+        forum_with(active=[current], archived=[bad])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        rows = checker._connect(starters_only=True).execute(
+            "SELECT thread_id FROM starters").fetchall()
+        self.assertNotIn((10,), rows)
+        bad.fetch_exc = None
+        current2 = FakeThread(thread_id=21, name="Nouveau Deux", content=link(111))
+        current2.parent = current.parent
+        current.parent._active.append(current2)
+        run(checker.process_thread(current2))
+        self.assertIn("déjà proposé", duplicate_line(current2.sent[0]))
+
+    def test_premier_message_supprime_404(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] Même Nom", content=link(111))
+        old.fetch_exc = FakeNotFound()
+        current = FakeThread(thread_id=20, name="meme nom", content="pas de lien")
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("déjà proposé", line)
+        self.assertIn("(admis, même nom)", line)
+        self.assertNotIn("incomplète", line)
+        rows = checker._connect(starters_only=True).execute(
+            "SELECT thread_id FROM starters").fetchall()
+        self.assertNotIn((10,), rows)
+
+    def test_sans_lien_doublon_avant_rappel(self):
+        current = FakeThread(thread_id=20, name="Nouveau", content="bonjour sans lien")
+        forum_with(active=[current])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        message = current.sent[0]
+        self.assertIn("aucun mod à vérifier", message)
+        self.assertIn("Pas encore proposé", message)
+        self.assertLess(message.index("Pas encore proposé"), message.index("Game Masters"))
+
+    def test_titre_hostile_neutralise(self):
+        old = FakeThread(thread_id=10,
+                         name="[ADMIS] @everyone ](http://evil.invalid) SuperModLong",
+                         content=link(111))
+        current = FakeThread(thread_id=20, name="Autre", content=link(111))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        message = current.sent[0]
+        self.assertNotIn("@everyone", message)
+        self.assertNotIn("](http://", message)
+        self.assertIn(f"]({old.jump_url})", message)
+
+    def test_titre_a_crochet_coupe_garde_un_lien_valide(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] " + "x" * 30 + " [version coupée au milieu]",
+                         content=link(111))
+        current = FakeThread(thread_id=20, name="Autre", content=link(111))
+        forum_with(active=[current], archived=[old])
+        run(self.make_checker().process_thread(current))
+        label = duplicate_line(current.sent[0]).split("déjà proposé : [", 1)[1].split("](", 1)[0]
+        self.assertNotIn("[", label)
+        self.assertNotIn("]", label)
+
+    def test_message_3_mods_longues_citations_tient(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] Ancien Mod", content=link(111))
+        content = " ".join(link(mid) for mid in (111, 222, 333))
+        current = FakeThread(thread_id=20, name="Nouveau", content=content)
+        forum_with(active=[current], archived=[old])
+        long_comment = "WORKS42 " + "texte très long " * 40
+        checker = self.make_checker(
+            comments_getter=lambda c, m, d: [comment(long_comment), comment(long_comment)])
+        run(checker.process_thread(current))
+        message = current.sent[0]
+        self.assertLessEqual(modcheck.utf16_len(message), 2000)
+        for label in ("Compatible Build 42 et fonctionnel", "Mis à jour en août 2026 ou après",
+                      "Créé il y a plus de 30 jours", "Sans musique"):
+            self.assertEqual(message.count(label), 3, label)
+        line = duplicate_line(message)
+        self.assertTrue(line.endswith("(admis, même mod Steam : 111)"), line)
+        self.assertIn(f"]({old.jump_url})", line)
+        self.assertTrue(message.splitlines()[-1].startswith("Rappel pour les Game Masters"))
+
+    def test_titres_en_emojis_ne_bloquent_pas_le_bot(self):
+        """Un emoji compte deux unités UTF-16 : le raccourcissement doit se terminer."""
+        current = FakeThread(thread_id=20, name="Nouveau",
+                             content=" ".join(link(mid) for mid in (111, 222, 333)))
+        forum_with(active=[current])
+        long_comment = "WORKS42 " + "texte très long " * 40
+        checker = self.make_checker(
+            details_getter=lambda mid: detail(mid, title="\U0001F600" * 128),
+            comments_getter=lambda c, m, d: [comment(long_comment), comment(long_comment)])
+
+        def stuck(*_):
+            raise AssertionError("raccourcissement sans fin")
+        previous = signal.signal(signal.SIGALRM, stuck)
+        signal.alarm(10)
+        try:
+            run(checker.process_thread(current))
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertEqual(len(current.sent), 1)
+        self.assertLessEqual(modcheck.utf16_len(current.sent[0]), 2000)
+        self.assertEqual(current.sent[0].count("Sans musique"), 3)
+        self.assertTrue(duplicate_line(current.sent[0]))
+
+    def test_rattrapage_created_at_absent(self):
+        checker = self.make_checker()
+        checker.ensure_initialized()
+        old = FakeThread(thread_id=snowflake_id(NOW - 5000), name="Vieux", content=link(111))
+        old.created_at = None
+        new = FakeThread(thread_id=snowflake_id(NOW + 20), name="Neuf", content=link(222))
+        new.created_at = None
+        forum_with(active=[old, new])
+        run(checker.catch_up(new.parent))
+        self.assertEqual(old.sent, [])
+        self.assertEqual(len(new.sent), 1)
+
+    def test_essai_cli_sans_publication(self):
+        sentinel = "TOKEN-SENTINEL-CLI"
+        old = FakeThread(thread_id=10, name="[ADMIS] Ancien Mod", content=link(222))
+        forum = forum_with(active=[old])
+        db_path = str(self.tmp / "cli.sqlite3")
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE posts (thread_id INTEGER PRIMARY KEY, state TEXT, attempts INTEGER)")
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO posts VALUES(1,'done',0)")
+        conn.execute("INSERT INTO meta VALUES('activated_at','123')")
+        conn.commit()
+        conn.close()
+
+        class FakeIntents:
+            @staticmethod
+            def none():
+                return "intents-none"
+
+        class FakeClient:
+            instances = []
+            forum_to_return = None
+            login_exc = None
+
+            def __init__(self, intents=None):
+                self.intents = intents
+                self.closed = False
+                self.login_token = None
+                FakeClient.instances.append(self)
+
+            async def login(self, token):
+                self.login_token = token
+                if FakeClient.login_exc is not None:
+                    raise FakeClient.login_exc
+
+            async def fetch_channel(self, forum_id):
+                return FakeClient.forum_to_return
+
+            async def close(self):
+                self.closed = True
+
+        FakeClient.forum_to_return = forum
+        fake_discord = SimpleNamespace(Client=FakeClient, Intents=FakeIntents)
+        env = {"DISCORD_BOT_TOKEN": sentinel, "DISCORD_BOT_MODCHECK_FORUM_ID": "777",
+               "DISCORD_BOT_MODCHECK_DB": db_path}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.dict(sys.modules, {"discord": fake_discord}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = modcheck.main(["222", "Nom Du Nouveau"])
+        self.assertEqual(code, 0)
+        self.assertNotIn(sentinel, out.getvalue() + err.getvalue())
+        self.assertIn("déjà proposé", out.getvalue())
+        self.assertIn("(admis, même mod Steam : 222)", out.getvalue())
+        self.assertTrue(FakeClient.instances[-1].closed)
+        self.assertEqual(old.sent, [])
+        conn = sqlite3.connect(db_path)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT * FROM posts").fetchall(), [(1, "done", 0)])
+        self.assertEqual(conn.execute("SELECT * FROM meta").fetchall(), [("activated_at", "123")])
+        starter_ids = [r[0] for r in conn.execute("SELECT mod_ids FROM starters")]
+        self.assertTrue(any("222" in row for row in starter_ids))
+
+        FakeClient.login_exc = RuntimeError(f"boom {sentinel}")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.dict(sys.modules, {"discord": fake_discord}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = modcheck.main(["222"])
+        self.assertNotEqual(code, 0)
+        self.assertNotIn(sentinel, out.getvalue() + err.getvalue())
+        self.assertTrue(FakeClient.instances[-1].closed)
+        FakeClient.login_exc = None
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"DISCORD_BOT_TOKEN": ""}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = modcheck.main(["222"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("DISCORD_BOT_TOKEN", err.getvalue())
 
 
 class BranchementBot(ModcheckCase):

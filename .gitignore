@@ -4,6 +4,7 @@
 
 # Operational logs
 logs/
+data/discord-modcheck.sqlite3*
 
 # Discord bot Python venv (local, volumineux)
 data/scripts/discord/.venv/
