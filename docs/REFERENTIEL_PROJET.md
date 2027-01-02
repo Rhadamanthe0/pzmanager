@@ -30,7 +30,7 @@ Les propositions restent à valider ; les documents liés ne sont pas approuvés
   - sa dernière mise à jour date d’août 2026 ou après ;
   - il a été créé il y a plus de 30 jours ;
   - il ne contient aucune musique ; les bruitages, et les outils pour créer de la musique, sont acceptés ; un fichier audio de plus de 30 secondes ou nommé comme une musique est cité, et la règle est « non vérifiée » ;
-  - il n’a pas déjà été proposé dans le salon, posts fermés compris, d’après le lien Steam puis le nom du post ; la réponse donne le lien de l’ancien post et son état ; un nom seulement proche est un doublon possible, et la règle est « non vérifiée », comme après une lecture incomplète sans doublon trouvé.
+  - il n’a pas déjà été proposé dans le salon, posts fermés compris, d’après le lien Steam puis le nom du post. La réponse donne le lien de l’ancien post et son état. Sans lien Steam commun, un même nom avec des liens différents, ou seulement proche, est un doublon possible : « non vérifiée ». Après une lecture incomplète sans doublon trouvé, la règle est aussi « non vérifiée ». Si le nouveau post cite un lien Steam et que l’ancien premier message est illisible, un même nom sans lien commun trouvé est seulement possible.
 
   Sans preuve suffisante, la règle est « non vérifiée ». La réponse rappelle les deux règles que jugent les Game Masters : le mod est significativement bénéfique au RP, sans impact négatif sur celui-ci, et cohérent avec l’univers Exitium Film. Le bot n’admet et n’installe aucun mod.
 - Supervision : disponibilité, mémoire, blocages et notifications selon leur source ; mesure absente sans valeur inventée.
