@@ -1040,6 +1040,7 @@ class ModChecker:
             old_name = str(getattr(old, "name", "") or "")
             old_norm = normalize_post_name(old_name)
             old_ids = extract_mod_ids(old_name)
+            liens_inconnus = False
             try:
                 cached = self._cached_starter_ids(old_id)
             except Exception as exc:
@@ -1065,12 +1066,15 @@ class ModChecker:
                         self.log.warning("Post %s : premier message illisible pour les doublons (%s)",
                                            old_id, type(exc).__name__)
                         complet = False
+                        liens_inconnus = True
             old_id_set = set(old_ids)
             if current_id_set & old_id_set:
                 rank, certain, kind = 0, True, "même mod Steam"
             elif old_norm and old_norm == current_norm:
-                if not current_id_set or not old_id_set:
+                if not current_id_set or (not old_id_set and not liens_inconnus):
                     rank, certain, kind = 1, True, "même nom"
+                elif liens_inconnus:
+                    rank, certain, kind = 2, False, "même nom, lien non lu"
                 else:
                     rank, certain, kind = 2, False, "même nom, lien Steam différent"
             elif _names_close(old_norm, current_norm):

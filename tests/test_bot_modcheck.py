@@ -806,6 +806,30 @@ class Doublons(ModcheckCase):
         self.assertIn("même nom, lien Steam différent", line)
         self.assertNotIn("déjà proposé", line)
 
+    def test_meme_nom_premier_message_illisible_possible(self):
+        old = FakeThread(thread_id=10, name="Super Mod Alpha", content=link(111))
+        old.fetch_exc = RuntimeError("boom")
+        current = FakeThread(thread_id=20, name="super mod alpha", content=link(222))
+        forum_with(active=[current], archived=[old])
+        checker = self.make_checker()
+        run(checker.process_thread(current))
+        line = duplicate_line(current.sent[0])
+        self.assertIn("non vérifiée — doublon possible", line)
+        self.assertIn("même nom, lien non lu", line)
+        self.assertNotIn("déjà proposé", line)
+        self.assertIn("lecture du salon incomplète", line)
+
+        # Sans lien dans le nouveau post, l'absence est établie de son côté : certain.
+        old2 = FakeThread(thread_id=11, name="Super Mod Alpha", content=link(111))
+        old2.fetch_exc = RuntimeError("boom")
+        current2 = FakeThread(thread_id=21, name="super mod alpha", content="pas de lien")
+        forum_with(active=[current2], archived=[old2])
+        checker2 = self.make_checker(db_path=str(self.tmp / "illisible2.sqlite3"))
+        run(checker2.process_thread(current2))
+        line2 = duplicate_line(current2.sent[0])
+        self.assertIn("déjà proposé", line2)
+        self.assertIn("(sans marque, même nom)", line2)
+
     def test_nom_proche_possible_jamais_certain(self):
         old = FakeThread(thread_id=10, name="Cartes Superbes Pour Paris", content=link(111))
         current = FakeThread(thread_id=20, name="Cartes Superbe Pour Paris", content=link(222))
