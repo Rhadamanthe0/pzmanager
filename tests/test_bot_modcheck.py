@@ -780,7 +780,7 @@ class Doublons(ModcheckCase):
         line = duplicate_line(current.sent[0])
         self.assertIn("non respectée — déjà proposé", line)
         self.assertIn("Titre Sans Rapport", line)
-        self.assertIn("(admis, même mod Steam)", line)
+        self.assertIn("(admis, même mod Steam : 222)", line)
         self.assertIn(f"]({target.jump_url})", line)
 
     def test_doublon_nom_normalise_certain(self):
@@ -828,6 +828,35 @@ class Doublons(ModcheckCase):
         self.assertIn("déjà proposé", line2)
         self.assertIn("(sans marque, même nom)", line2)
 
+    def test_liens_communs_certain_seulement_si_inclus(self):
+        """Une dépendance citée par deux posts de mods différents n'est pas un doublon certain."""
+        certain = "non respectée — déjà proposé"
+        possible = "non vérifiée — doublon possible"
+        cas = [
+            ("dépendance commune", (111, 999), (222, 999), None, possible,
+             "liens Steam en partie communs : 999)"),
+            ("liens identiques", (111, 999), (999, 111), None, certain, "même mod Steam : 999, 111)"),
+            ("ancien inclus dans le nouveau", (111,), (111, 999), None, certain, "même mod Steam : 111)"),
+            ("nouveau inclus dans l'ancien", (111, 999), (111,), None, certain, "même mod Steam : 111)"),
+            ("ancien message illisible", (111, 999), (222, 999), RuntimeError("boom"), possible,
+             "liens Steam en partie communs : 999)"),
+            ("cinq liens communs", (1, 2, 3, 4, 5), (1, 2, 3, 4, 5), None, certain,
+             "même mod Steam : 1, 2, 3 (+2))"),
+        ]
+        for index, (nom, old_ids, new_ids, erreur, verdict, detail) in enumerate(cas):
+            with self.subTest(nom):
+                # Message illisible : seul le lien du titre est connu.
+                titre = link(999) if erreur else "Ancien Mod"
+                old = FakeThread(thread_id=10, name=titre, content=" ".join(map(link, old_ids)))
+                old.fetch_exc = erreur
+                current = FakeThread(thread_id=20, name="Tout Autre", content=" ".join(map(link, new_ids)))
+                forum_with(active=[current], archived=[old])
+                checker = self.make_checker(db_path=str(self.tmp / f"communs{index}.sqlite3"))
+                run(checker.process_thread(current))
+                line = duplicate_line(current.sent[0])
+                self.assertIn(verdict, line)
+                self.assertIn(detail, line)
+
     def test_nom_proche_possible_jamais_certain(self):
         old = FakeThread(thread_id=10, name="Cartes Superbes Pour Paris", content=link(111))
         current = FakeThread(thread_id=20, name="Cartes Superbe Pour Paris", content=link(222))
@@ -863,9 +892,9 @@ class Doublons(ModcheckCase):
 
     def test_etats_refuse_autre_marque_sans_marques(self):
         cas = [
-            ("[REFUSÉ] Ancien Mod", "(refusé, même mod Steam)"),
-            ("[B42] Ancien Mod", "(marqué B42, même mod Steam)"),
-            ("Ancien Mod", "(sans marque, même mod Steam)"),
+            ("[REFUSÉ] Ancien Mod", "(refusé, même mod Steam : 111)"),
+            ("[B42] Ancien Mod", "(marqué B42, même mod Steam : 111)"),
+            ("Ancien Mod", "(sans marque, même mod Steam : 111)"),
         ]
         for index, (old_name, attendu) in enumerate(cas):
             with self.subTest(old_name=old_name):
@@ -956,7 +985,7 @@ class Doublons(ModcheckCase):
         checker = self.make_checker()
         run(checker.process_thread(current))
         self.assertEqual(old.fetch_calls, 1)
-        self.assertIn("(admis, même mod Steam)", duplicate_line(current.sent[0]))
+        self.assertIn("(admis, même mod Steam : 111)", duplicate_line(current.sent[0]))
         # Le premier message change et devient illisible : le cache doit suffire,
         # et la marque vient du titre relu dans la liste.
         old.name = "[REFUSÉ] Ancien"
@@ -969,7 +998,7 @@ class Doublons(ModcheckCase):
         forum._active.append(current2)
         run(checker.process_thread(current2))
         self.assertEqual(old.fetch_calls, 1)
-        self.assertIn("(refusé, même mod Steam)", duplicate_line(current2.sent[0]))
+        self.assertIn("(refusé, même mod Steam : 111)", duplicate_line(current2.sent[0]))
 
     def test_echec_non_mis_en_cache_puis_relu(self):
         bad = FakeThread(thread_id=10, name="Ancien", content=link(111))
@@ -1051,7 +1080,7 @@ class Doublons(ModcheckCase):
                       "Créé il y a plus de 30 jours", "Sans musique"):
             self.assertEqual(message.count(label), 3, label)
         line = duplicate_line(message)
-        self.assertTrue(line.endswith("(admis, même mod Steam)"), line)
+        self.assertTrue(line.endswith("(admis, même mod Steam : 111)"), line)
         self.assertIn(f"]({old.jump_url})", line)
         self.assertTrue(message.splitlines()[-1].startswith("Rappel pour les Game Masters"))
 
@@ -1143,7 +1172,7 @@ class Doublons(ModcheckCase):
         self.assertEqual(code, 0)
         self.assertNotIn(sentinel, out.getvalue() + err.getvalue())
         self.assertIn("déjà proposé", out.getvalue())
-        self.assertIn("(admis, même mod Steam)", out.getvalue())
+        self.assertIn("(admis, même mod Steam : 222)", out.getvalue())
         self.assertTrue(FakeClient.instances[-1].closed)
         self.assertEqual(old.sent, [])
         conn = sqlite3.connect(db_path)

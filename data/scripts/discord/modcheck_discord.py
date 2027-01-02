@@ -1004,8 +1004,17 @@ class ModChecker:
                 complet = False
             old_ids = set(extract_mod_ids(old.name)) | set(starter_ids or [])
             old_norm = normalize_post_name(old.name)
-            if wanted & old_ids:
-                rank, kind = 0, "même mod Steam"
+            common = [mod_id for mod_id in mod_ids if mod_id in old_ids]
+            if common:
+                # Un lien commun peut être une simple dépendance : certain seulement
+                # si tous les liens (connus en entier) d'un des posts sont dans l'autre.
+                if wanted <= old_ids or (starter_ids is not None and old_ids <= wanted):
+                    rank, kind = 0, "même mod Steam : "
+                else:
+                    rank, kind = 2, "liens Steam en partie communs : "
+                kind += ", ".join(common[:3])
+                if len(common) > 3:
+                    kind += f" (+{len(common) - 3})"
             elif norm and old_norm == norm:
                 if not wanted or (starter_ids is not None and not old_ids):
                     rank, kind = 1, "même nom"
