@@ -25,13 +25,13 @@ Les propositions restent à valider ; les documents liés ne sont pas approuvés
 - Maintenance (approuvé le 2026-12-21) : distinguer jeu/mods et source indisponible/absence de mise à jour ; respecter verrous, délais, annonces et redémarrage demandé (machine ou service seul). Le redémarrage demandé de la machine a toujours lieu, quel que soit l’état d’un service. Un verrou ou une opération en cours peut reporter ce redémarrage, sans l’annuler, le temps de terminer, dans un délai borné. Si le budget mémoire `pz.slice` (§3) est refusé, la maintenance n’a pas lieu et la machine ne redémarre pas. Une alerte le signale.
 - Writing : avant la JVM, serveur arrêté, conserver le texte, retirer les dessins visés avec validation native ; format/prérequis invalides refusés avant mutation.
 - Discord : appelants autorisés et espaces configurés ; arguments `pzm` sans shell ; erreurs, délais dépassés et résultats partiels explicites.
-- Mods proposés (approuvé le 2027-01-02) : dans le salon forum configuré, le bot répond une seule fois à chaque nouveau post, même créé pendant son arrêt. La réponse est publiée sans relecture humaine. Pour chaque mod cité, elle dit si chacune de ces règles est « respectée », « non respectée » ou « non vérifiée », avec la source :
-  - le mod est compatible avec la Build 42 et fonctionne, d’après deux pages au plus de ses commentaires Steam ; un commentaire antérieur à la dernière mise à jour du mod ne suffit pas pour conclure ;
+- Mods proposés (approuvé le 2027-01-02) : dans le salon forum configuré, le bot répond une seule fois à chaque nouveau post, quel que soit son auteur, même si le post est créé pendant son arrêt. La réponse est publiée sans relecture humaine. Pour chaque mod cité, elle dit si chacune de ces règles est « respectée », « non respectée » ou « non vérifiée », avec la source. Si le post ne contient aucun lien vers un mod Steam, elle le dit sans juger les règles. Les règles sont :
+  - le mod est compatible avec la Build 42 et fonctionne, d’après deux pages au plus de ses commentaires Steam ; un commentaire antérieur à la dernière mise à jour du mod ne suffit ni pour « respectée » ni pour « non respectée » ;
   - sa dernière mise à jour date d’août 2026 ou après ;
   - il a été créé il y a plus de 30 jours ;
   - il ne contient aucune musique ; les bruitages, et les outils pour créer de la musique, sont acceptés ; un fichier audio de plus de 30 secondes ou nommé comme une musique est cité, et la règle est « non vérifiée ».
 
-  Sans preuve suffisante, la règle est « non vérifiée ». La réponse rappelle les deux règles que jugent les Game Masters : le bénéfice pour le RP et la cohérence avec l’univers Exitium Film. Le bot n’admet et n’installe aucun mod.
+  Sans preuve suffisante, la règle est « non vérifiée ». La réponse rappelle les deux règles que jugent les Game Masters : le mod est significativement bénéfique au RP, sans impact négatif sur celui-ci, et cohérent avec l’univers Exitium Film. Le bot n’admet et n’installe aucun mod.
 - Supervision : disponibilité, mémoire, blocages et notifications selon leur source ; mesure absente sans valeur inventée.
 
 Détails : [USAGE](USAGE.md), [Writing](WRITING_TEXT_ONLY.md), [Discord](DISCORD_BOT.md).
@@ -44,7 +44,7 @@ Racine Zomboid : mondes, comptes, configuration ; sauvegardes, ancienneté, réc
 
 Un fichier « maintenance en cours » est créé juste avant la demande d’arrêt du jeu. Même après un échec, il reste en place jusqu’à ce que la maintenance valide le démarrage du jeu ou que le redémarrage de la machine soit accepté. Une maintenance qui trouve ce fichier relance d’abord le jeu. Si l’état du jeu ou du monde interdit cette relance, ou si elle échoue, la maintenance s’arrête en échec avec une alerte.
 
-**Mods proposés (approuvé le 2027-01-02).** Le bot lit les données publiques de Steam. Il télécharge le mod hors des dossiers du jeu, dans des limites de taille et de nombre, et n’exécute jamais son contenu. Une IA externe, appelée avec une clé OpenCode, juge les commentaires sans accès à aucun outil. Le code vérifie que chaque commentaire cité figure mot pour mot sur la page Steam. Un plafond quotidien limite les appels à l’IA. Si une lecture, un téléchargement ou un appel échoue, ou si le plafond est atteint, la règle concernée est « non vérifiée ».
+**Mods proposés (approuvé le 2027-01-02).** Le bot lit les données publiques de Steam. Il télécharge le mod hors des dossiers du jeu, dans des limites de taille et de nombre, et n’exécute jamais son contenu. Une IA externe, appelée avec une clé OpenCode rangée dans `.env`, juge les commentaires sans accès à aucun outil. Elle reçoit seulement des données publiques de Steam. Le code vérifie que chaque commentaire cité figure mot pour mot sur la page Steam. Il établit lui-même les dates et la liste des fichiers audio. Le bot garde dans SQLite la liste des posts déjà traités. Un plafond quotidien limite les appels à l’IA. Si une lecture, un téléchargement ou un appel échoue, ou si le plafond est atteint, la règle concernée est « non vérifiée ».
 
 **Cible proposée.** Contrôles dans le composant responsable, erreurs jusqu’à l’appelant, données externes/sauvegardées validées avant commande/chemin/SQL/écriture. Secrets/états privés réservés au propriétaire, chemins non fiables refusés, protections systemd préservées ; paramètres appelant sans preuve d’autorisation/verrou. Transaction inachevée : démarrage interdit jusqu’à récupération choisie et vérifiée, sans effacer les preuves ni reprendre automatiquement l’écriture.
 
@@ -58,7 +58,7 @@ Tests isolés et règles Git : [consignes du dépôt](../AGENTS.md). Une simulat
 
 ## 5. Décisions structurantes
 
-**Limites proposées.** Corrections sans refonte ni dépendance nouvelle. Besoin, contrat public, frontières de sécurité, migration/compatibilité des données et production : décision du directeur. Travaux préexistants préservés, sans publication implicite.
+**Limites proposées.** Corrections sans refonte ni dépendance nouvelle, sauf l’IA externe approuvée pour les mods proposés (§3). Besoin, contrat public, frontières de sécurité, migration/compatibilité des données et production : décision du directeur. Travaux préexistants préservés, sans publication implicite.
 
 ## 6. Règles de maintien du référentiel
 
