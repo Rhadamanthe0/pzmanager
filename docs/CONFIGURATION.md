@@ -184,19 +184,19 @@ export SYNC_BACKUPS_DIR="${PZ_DATA_DIR}/fullBackups"
 export OFFSITE_BACKUP_COUNT=7
 ```
 
-Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, mirrored off-site by a root **Syncthing** send-only folder. The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7). A ZIP without a world or a database (new server) deletes no earlier ZIP.
+Each off-site backup is a **single timestamped ZIP** created by `fullBackup.sh`, copied off-site to Google Drive by **rhada-server** (outside this repository). The ZIP holds only the **valuable, non-reconstructible** data — `config/` (`.ssh`, systemd `--user` units, `setupTemplates`, `data/scripts/`, the root `.env`) and `zomboid/` (the latest `Saves`/`db`/`Server`/`Lua` snapshot) — and **excludes** anything re-downloadable (the SteamCMD install + Workshop mods under `data/pzserver`, the local backups themselves, logs, the Discord venv). **OFFSITE_BACKUP_COUNT** keeps the N most recent ZIPs (retention by count, not days; default 7). A ZIP without a world or a database (new server) deletes no earlier ZIP.
 
-**Default: plaintext, synchronized backups.** Without an AGE recipient, the
-ZIP is staged in `SYNC_BACKUPS_DIR`, validated, then published by same-filesystem
-rename. The warning about absent encryption does not disable synchronization:
-configuration secrets and SSH keys remain readable in both temporary and final
-archives. Atomic final publication does not guarantee that a sync client ignores
-temporary files.
+**Default: plaintext backups, published in `SYNC_BACKUPS_DIR`.** Without an
+AGE recipient, the ZIP is staged in `SYNC_BACKUPS_DIR`, validated, then published
+by same-filesystem rename. The warning about absent encryption does not disable
+that publication: configuration secrets and SSH keys remain readable in both
+temporary and final archives. Atomic final publication does not guarantee that a
+later off-site copy ignores temporary files.
 
 If explicitly configured, `AGE_RECIPIENTS` (comma-separated, preferred over
 `AGE_RECIPIENT`) enables the existing encryption option and requires `age`.
-The plaintext ZIP is then built in private work storage outside the synchronized
-tree; only encrypted staging enters the publication directory, created with
+The plaintext ZIP is then built in private work storage outside
+`SYNC_BACKUPS_DIR`; only encrypted staging enters that directory, created with
 mode `0600`, before same-filesystem rename publishes `.zip.age`. Encryption
 failure publishes nothing. Decrypt before using a ZIP restore command.
 
@@ -299,7 +299,7 @@ server that never had a world is still backed up. See
 - **Excluded** (re-downloadable/rebuildable): SteamCMD install + Workshop mods (`data/pzserver`), the local backups themselves, logs, Discord venv
 
 **Location**: `SYNC_BACKUPS_DIR` (timestamped archives).
-**Off-site**: mirrored by a root Syncthing send-only folder → PC fixe → Google Drive (the ZIP is the transport format; Syncthing has no hardlink awareness, so the hardlinked game snapshot is flattened into the archive).
+**Off-site**: rhada-server copies the ZIP to Google Drive (outside this repository). The ZIP is the transport format: archiving flattens the hardlinked game snapshot into self-contained files.
 
 ### Manual Backup
 

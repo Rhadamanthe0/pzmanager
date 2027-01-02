@@ -321,7 +321,7 @@ direct backup shares this deadline; it has no separate 2400-second timeout.
 1. Server shutdown with warnings (30min default)
 2. Java check: verifies the requested JDK is present (fallback to an already-installed JDK; otherwise maintenance stops — it installs nothing, no system upgrade)
 3. PZ server update (SteamCMD)
-4. External complete backup (`fullBackup.sh` → Syncthing)
+4. External complete backup (`fullBackup.sh` → ZIP copied off-site to Google Drive by rhada-server)
 5. Machine reboot (if `REBOOT_ON_MAINTENANCE=true`) or service restart
 
 **Logs**: `/home/pzuser/pzmanager/logs/maintenance/`

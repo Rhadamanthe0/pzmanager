@@ -3,7 +3,7 @@
 # fullBackup.sh - Sauvegarde off-site complète (UN seul ZIP)
 # ------------------------------------------------------------------------------
 # Produit UN seul ZIP horodaté : fullBackups/YYYY-MM-DD_HH-MM-SS-<pid>.zip,
-# mirroré off-site par Syncthing (root, sendonly) -> PC fixe -> Google Drive.
+# copié hors-site vers Google Drive par rhada-server (hors dépôt).
 # Le suffixe secondes+pid rend le nom unique même dans la même minute.
 #
 # Contenu = UNIQUEMENT les données à valeur, PAS ce qui se reconstruit :
@@ -15,8 +15,8 @@
 #
 # EXCLU car reconstructible : data/pzserver (install SteamCMD + mods Workshop,
 # re-téléchargés par SteamCMD / pzm install), data/dataBackups & data/fullBackups
-# (les backups eux-mêmes), logs, venv Discord. Le ZIP est le format de transport
-# car Syncthing ignore les hardlinks (un arbre hardlinké exploserait sur le PC).
+# (les backups eux-mêmes), logs, venv Discord. Le ZIP est le format de transport :
+# il aplatit les hardlinks (un arbre hardlinké copié tel quel exploserait en taille).
 #
 # Rétention : OFFSITE_BACKUP_COUNT derniers ZIP (.env, défaut 7). Un ZIP sans
 # monde ou sans base (serveur neuf) n'efface aucun ancien ZIP.
@@ -245,7 +245,7 @@ publish_encrypted_archive() {
 
 cleanup_old_backups() {
     # Rétention off-site par COMPTE (pas par jours) : ces ZIP complets sont
-    # mirrorés par Syncthing. Le nom horodaté YYYY-MM-DD_HH-MM-SS-<pid> trie
+    # copiés hors-site vers Google Drive par rhada-server. Le nom horodaté YYYY-MM-DD_HH-MM-SS-<pid> trie
     # chronologiquement en lexicographique -> sort -r = du plus récent au plus vieux.
     local keep="${OFFSITE_BACKUP_COUNT:-7}"
     log "Nettoyage off-site : conservation des ${keep} derniers ZIP..."
