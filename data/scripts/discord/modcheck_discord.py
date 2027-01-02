@@ -8,6 +8,7 @@ dépendance nouvelle : bibliothèque standard seulement (+ discord.py côté
 bot.py pour l'envoi). Le contenu téléchargé n'est jamais exécuté.
 """
 import asyncio
+import difflib
 import fcntl
 import getpass
 import html as _html
@@ -19,9 +20,11 @@ import shutil
 import signal
 import sqlite3
 import struct
+import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +44,8 @@ IA_YES_THRESHOLD = 0.7
 MAX_MOD_BYTES = 500_000_000
 MAX_FILES = 20_000
 DOWNLOAD_TIMEOUT_S = 300
+DUPLICATE_TIMEOUT_S = 300
+DUPLICATE_LABEL = "Pas encore proposé dans ce salon"
 STEAM_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 STEAM_COMMENTS_URL = "https://steamcommunity.com/comment/PublishedFile_Public/render/{creator}/{mod_id}/"
 STEAM_PAGE_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id={mod_id}"
@@ -104,6 +109,58 @@ def extract_mod_ids(text) -> list:
         if m and m.group(1) not in ids:
             ids.append(m.group(1))
     return ids
+
+
+def _bracket_prefixes(title):
+    """Préfixes « [..] » en tête de titre : (contenus, reste du titre)."""
+    rest = str(title or "")
+    prefixes = []
+    while True:
+        match = re.match(r"\s*\[([^\]]*)\]\s*", rest)
+        if not match:
+            return prefixes, rest
+        prefixes.append(match.group(1))
+        rest = rest[match.end():]
+
+
+def _normalized_words(text):
+    folded = unicodedata.normalize("NFKD", str(text or ""))
+    folded = "".join(c for c in folded if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+", folded.lower(), re.UNICODE)
+
+
+def normalize_post_name(title) -> str:
+    """Nom sans préfixes entre crochets, casse, accents ni ponctuation."""
+    _, rest = _bracket_prefixes(title)
+    if not rest.strip():
+        rest = str(title or "")
+    return " ".join(_normalized_words(rest))
+
+
+def post_state(title) -> str:
+    """État lu dans les préfixes entre crochets du titre."""
+    prefixes, _ = _bracket_prefixes(title)
+    if not prefixes:
+        return "sans marque"
+    folded = ["".join(_normalized_words(p)) for p in prefixes]
+    if any(p in ("admis", "admise", "accepte", "acceptee") for p in folded):
+        return "admis"
+    if any(p in ("refus", "refuse", "refusee") for p in folded):
+        return "refusé"
+    return f"marqué {escape_external(str(prefixes[0]).strip()[:20])}"
+
+
+def _names_close(a_norm, b_norm) -> bool:
+    if not a_norm or not b_norm:
+        return False
+    if difflib.SequenceMatcher(None, a_norm, b_norm).ratio() >= 0.85:
+        return True
+    a_words, b_words = a_norm.split(), b_norm.split()
+    short, long = (a_words, b_words) if len(a_words) <= len(b_words) else (b_words, a_words)
+    short_norm = a_norm if len(a_words) <= len(b_words) else b_norm
+    if len(short) < 2 or len(short_norm) < 8:
+        return False
+    return any(long[i:i + len(short)] == short for i in range(len(long) - len(short) + 1))
 
 
 def _strip_tags(raw: str) -> str:
@@ -275,49 +332,59 @@ def scan_audio_files(root):
     return flagged, limited
 
 
-def build_message(sections, excess_ids=()) -> str:
+def build_message(sections, excess_ids=(), duplicate_line=None) -> str:
     body = [HEADER]
     for section in sections:
         body.append(mod_heading(section.title, section.mod_id))
         body.extend(section.lines)
     for mod_id in excess_ids:
         body.append(f"Mod {mod_id} : non vérifiée — limite de {MAX_MODS_PER_POST} mods par post dépassée")
+    # La ligne de doublon et le rappel sont protégés : jamais raccourcis ni coupés.
+    protected = [duplicate_line] if duplicate_line else []
+    protected.append(GM_REMINDER)
     lines = body
-    rendered = "\n".join(lines + [GM_REMINDER])
+
+    def render():
+        return "\n".join(lines + protected)
+
+    rendered = render()
     # D'abord les citations entre « », en gardant leur début (mot utile en tête).
-    for budget in (100, 60, 30):
+    for budget in (100, 60, 30, 20, 10):
         if utf16_len(rendered) <= 2000:
             break
         def _shrink(match, budget=budget):
             inner = match.group(1)
             return "« " + (inner[:budget].rstrip() + "…") + " »" if len(inner) > budget + 1 else match.group(0)
         lines = [re.sub(r"« (.*?) »", _shrink, line) for line in lines]
-        rendered = "\n".join(lines + [GM_REMINDER])
+        rendered = render()
     while utf16_len(rendered) > 2000:
-        # Raccourcit la plus longue ligne hors en-tête/rappel, puis borne sèchement.
+        # Raccourcit la plus longue ligne hors en-tête/lignes protégées.
         if len(lines) < 2:
             break
         idx = max(range(1, len(lines)), key=lambda i: utf16_len(lines[i]))
         if utf16_len(lines[idx]) <= 80:
             break
         lines[idx] = lines[idx][: max(40, utf16_len(lines[idx]) * 2 // 3)] + "…"
-        rendered = "\n".join(lines + [GM_REMINDER])
+        rendered = render()
     if utf16_len(rendered) > 2000:
-        budget = 2000 - utf16_len(GM_REMINDER) - 2
+        budget = 2000 - utf16_len("\n".join(protected)) - 1
         cut, used = [], 0
         for line in lines:
             if used + utf16_len(line) + 1 > budget:
                 break
             cut.append(line)
             used += utf16_len(line) + 1
-        rendered = "\n".join(cut + [GM_REMINDER])
-    return rendered[:2000] if utf16_len(rendered) <= 2000 else rendered
+        rendered = "\n".join(cut + protected)
+    return rendered[:2000] if utf16_len(rendered) > 2000 else rendered
 
 
-def build_no_link_message() -> str:
-    return "\n".join([HEADER,
-                      "Aucun lien vers un mod Steam trouvé dans ce post : je n'ai aucun mod à vérifier.",
-                      GM_REMINDER])
+def build_no_link_message(duplicate_line=None) -> str:
+    lines = [HEADER,
+             "Aucun lien vers un mod Steam trouvé dans ce post : je n'ai aucun mod à vérifier."]
+    if duplicate_line:
+        lines.append(duplicate_line)
+    lines.append(GM_REMINDER)
+    return "\n".join(lines)
 
 
 class _MaintenanceBusy(Exception):
@@ -333,7 +400,7 @@ class ModChecker:
                  ia_url=IA_URL, steamcmd_path="/usr/games/steamcmd", steam_login="anonymous",
                  details_getter=None, comments_getter=None, ia_getter=None, music_getter=None,
                  max_attempts=5, starter_tries=5, allowed_mentions=None, bot_user_id=None,
-                 temp_dir=None, maintenance_lock_path=None):
+                 temp_dir=None, maintenance_lock_path=None, duplicate_timeout_s=DUPLICATE_TIMEOUT_S):
         self.forum_id = int(forum_id) if str(forum_id or "").isdigit() else None
         self.api_key = api_key or ""
         self.model = model or "muse-ember-1.1"
@@ -357,6 +424,9 @@ class ModChecker:
         self._lock = asyncio.Lock()
         self._db_lock = threading.Lock()
         self._db = None
+        self._full_schema = False
+        self._cached_forum = None
+        self.duplicate_timeout_s = duplicate_timeout_s
         self._activated_at = None
 
     @property
@@ -388,23 +458,51 @@ class ModChecker:
 
     # --- SQLite ---------------------------------------------------------------
 
-    def _connect(self):
+    def _connect(self, starters_only=False):
         if self._db is None:
             parent = os.path.dirname(os.path.abspath(self.db_path))
             os.makedirs(parent, exist_ok=True)
             self._db = sqlite3.connect(self.db_path, check_same_thread=False)
-            with self._db_lock, self._db:
+            self._full_schema = False
+        with self._db_lock, self._db:
+            self._db.execute("CREATE TABLE IF NOT EXISTS starters "
+                             "(thread_id INTEGER PRIMARY KEY, mod_ids TEXT NOT NULL)")
+            if not starters_only and not self._full_schema:
                 self._db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
                 self._db.execute("CREATE TABLE IF NOT EXISTS posts (thread_id INTEGER PRIMARY KEY, "
                                  "state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)")
                 self._db.execute("CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, "
                                  "count INTEGER NOT NULL DEFAULT 0)")
+                self._full_schema = True
         return self._db
 
     def close(self):
         if self._db is not None:
             self._db.close()
             self._db = None
+            self._full_schema = False
+
+    def _cached_starter_ids(self, thread_id):
+        """Liens Steam du premier message déjà lus, ou None si jamais lus."""
+        db = self._connect(starters_only=True)
+        with self._db_lock:
+            row = db.execute("SELECT mod_ids FROM starters WHERE thread_id=?",
+                             (int(thread_id),)).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(row[0])
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed]
+        except (TypeError, ValueError):
+            pass
+        return [x for x in str(row[0]).split(",") if x]
+
+    def _cache_starter_ids(self, thread_id, mod_ids):
+        db = self._connect(starters_only=True)
+        with self._db_lock, db:
+            db.execute("INSERT OR REPLACE INTO starters(thread_id,mod_ids) VALUES(?,?)",
+                       (int(thread_id), json.dumps([str(x) for x in mod_ids])))
 
     def ensure_initialized(self):
         db = self._connect()
@@ -784,7 +882,10 @@ class ModChecker:
                 return float(created.timestamp())
             except (OSError, OverflowError, ValueError):
                 pass
-        return float(self._now())
+        try:
+            return ((int(thread.id) >> 22) + 1420070400000) / 1000
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            return float(self._now())
 
     def _is_forum_thread(self, thread) -> bool:
         parent_id = getattr(thread, "parent_id", None)
@@ -854,6 +955,154 @@ class ModChecker:
         else:
             await thread.send(content)
 
+    def _deadline_passed(self, deadline) -> bool:
+        return deadline is not None and float(self._now()) >= float(deadline)
+
+    async def _list_forum_posts(self, forum, deadline=None):
+        """(posts du forum sans doublon, lecture complète) via les API réelles.
+
+        Toute exception est journalisée par son seul type : les posts déjà
+        lus sont gardés et la lecture est dite incomplète."""
+        if forum is None:
+            return [], False
+        complet, seen = True, {}
+        try:
+            forum_id = int(getattr(forum, "id", None) or self.forum_id)
+        except (TypeError, ValueError):
+            forum_id = self.forum_id
+
+        def keep(thread):
+            try:
+                parent_id = getattr(thread, "parent_id", None)
+                if parent_id is None:
+                    parent = getattr(thread, "parent", None)
+                    parent_id = getattr(parent, "id", None) if parent is not None else None
+                if forum_id is not None and (parent_id is None or int(parent_id) != forum_id):
+                    return
+                seen.setdefault(int(thread.id), thread)
+            except (TypeError, ValueError):
+                return
+
+        try:
+            for thread in await forum.guild.active_threads() or []:
+                if self._deadline_passed(deadline):
+                    complet = False
+                    break
+                keep(thread)
+        except Exception as exc:
+            self.log.warning("Lecture des posts actifs du forum échouée (%s)", type(exc).__name__)
+            complet = False
+        if self._deadline_passed(deadline):
+            return list(seen.values()), False
+        try:
+            async for thread in forum.archived_threads(limit=None):
+                if self._deadline_passed(deadline):
+                    complet = False
+                    break
+                keep(thread)
+        except Exception as exc:
+            self.log.warning("Lecture des posts archivés du forum échouée (%s)", type(exc).__name__)
+            complet = False
+        return list(seen.values()), complet
+
+    async def _duplicate_rule(self, forum, *, current_id, current_name, current_ids,
+                              include_all=False) -> Rule:
+        """Règle « Pas encore proposé dans ce salon » pour un nouveau post."""
+        timeout = self.duplicate_timeout_s
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+            timeout = DUPLICATE_TIMEOUT_S
+        deadline = float(self._now()) + float(timeout)
+        try:
+            posts, complet = await self._list_forum_posts(forum, deadline=deadline)
+        except Exception as exc:
+            self.log.warning("Recherche de doublon : lecture du salon échouée (%s)",
+                             type(exc).__name__)
+            posts, complet = [], False
+        if self._deadline_passed(deadline):
+            complet = False
+        current_norm = normalize_post_name(current_name)
+        current_id_set = {str(x) for x in (current_ids or [])}
+        matches = []
+        for old in posts:
+            if self._deadline_passed(deadline):
+                complet = False
+                break
+            try:
+                old_id = int(old.id)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not include_all:
+                try:
+                    if old_id >= int(current_id):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            old_name = str(getattr(old, "name", "") or "")
+            old_norm = normalize_post_name(old_name)
+            old_ids = extract_mod_ids(old_name)
+            try:
+                cached = self._cached_starter_ids(old_id)
+            except Exception as exc:
+                self.log.warning("Post %s : cache des doublons illisible (%s)",
+                                   old_id, type(exc).__name__)
+                cached, complet = None, False
+            if cached is not None:
+                for mod_id in cached:
+                    if mod_id not in old_ids:
+                        old_ids.append(mod_id)
+            else:
+                try:
+                    message = await old.fetch_message(old.id)
+                    starter_ids = extract_mod_ids(getattr(message, "content", "") or "")
+                    self._cache_starter_ids(old_id, starter_ids)
+                    for mod_id in starter_ids:
+                        if mod_id not in old_ids:
+                            old_ids.append(mod_id)
+                except Exception as exc:
+                    if getattr(exc, "status", None) == 404:
+                        pass  # premier message supprimé : lu sans lien, non mis en cache
+                    else:
+                        self.log.warning("Post %s : premier message illisible pour les doublons (%s)",
+                                           old_id, type(exc).__name__)
+                        complet = False
+            old_id_set = set(old_ids)
+            if current_id_set & old_id_set:
+                rank, certain, kind = 0, True, "même mod Steam"
+            elif old_norm and old_norm == current_norm:
+                if not current_id_set or not old_id_set:
+                    rank, certain, kind = 1, True, "même nom"
+                else:
+                    rank, certain, kind = 2, False, "même nom, lien Steam différent"
+            elif _names_close(old_norm, current_norm):
+                rank, certain, kind = 3, False, "nom proche"
+            else:
+                continue
+            matches.append((rank, old_id, old, certain, kind))
+        if self._deadline_passed(deadline):
+            complet = False
+        matches.sort(key=lambda item: (item[0], -item[1]))
+        if matches:
+            certains = [m for m in matches if m[3]]
+            chosen = certains or matches
+            certain = bool(certains)
+            shown = []
+            for _, _, old, _, kind in chosen[:2]:
+                old_name = str(getattr(old, "name", "") or "")
+                shown.append(f"[{escape_external(old_name[:40])}]"
+                             f"({getattr(old, 'jump_url', '') or ''}) "
+                             f"({post_state(old_name)}, {kind})")
+            raison = f"{'déjà proposé' if certain else 'doublon possible'} : {'; '.join(shown)}"
+            if len(chosen) > 2:
+                raison += f" (+{len(chosen) - 2} autres)"
+            if not complet:
+                raison += " ; lecture du salon incomplète"
+            return Rule(DUPLICATE_LABEL, "non respectée" if certain else "non vérifiée", raison)
+        if complet:
+            return Rule(DUPLICATE_LABEL, "respectée",
+                        "aucun post antérieur avec le même lien Steam ou un nom proche")
+        return Rule(DUPLICATE_LABEL, "non vérifiée",
+                    "je n'ai pas pu lire tous les posts du salon")
+
     async def process_thread(self, thread) -> str:
         """handled (répondu ou déjà répondu), pending (échec borné), skipped, ignored."""
         if not self.enabled or not self._is_forum_thread(thread):
@@ -893,12 +1142,23 @@ class ModChecker:
                 return "pending"
             text = f"{getattr(thread, 'name', '') or ''}\n{content}"
             mod_ids = extract_mod_ids(text)
+            forum = getattr(thread, "parent", None) or self._cached_forum
+            try:
+                duplicate_line = (await self._duplicate_rule(
+                    forum, current_id=thread_id,
+                    current_name=getattr(thread, "name", "") or "",
+                    current_ids=mod_ids)).line()
+            except Exception as exc:
+                self.log.warning("Post %s : recherche de doublon échouée (%s)",
+                                   thread_id, type(exc).__name__)
+                duplicate_line = Rule(DUPLICATE_LABEL, "non vérifiée",
+                                      "je n'ai pas pu lire tous les posts du salon").line()
             try:
                 if not mod_ids:
-                    message = build_no_link_message()
+                    message = build_no_link_message(duplicate_line)
                 else:
                     sections = [await self.evaluate_mod(mid) for mid in mod_ids[:MAX_MODS_PER_POST]]
-                    message = build_message(sections, mod_ids[MAX_MODS_PER_POST:])
+                    message = build_message(sections, mod_ids[MAX_MODS_PER_POST:], duplicate_line)
                 await self._send(thread, message)
             except Exception as exc:
                 self._mark(thread_id, "pending", bump_attempts=True)
@@ -910,63 +1170,13 @@ class ModChecker:
     async def handle_thread_create(self, thread) -> str:
         return await self.process_thread(thread)
 
-    @staticmethod
-    def _thread_list(result):
-        if isinstance(result, tuple):
-            result = result[0] if result else []
-        return list(result or [])
-
-    async def _fetch_archived_paged(self, method):
-        """Tous les posts archivés, page par page (before=), jusqu'à épuisement
-        ou jusqu'à l'instant d'activation (au-delà, aucun post à traiter)."""
-        threads, before, seen_cursors = [], None, set()
-        while True:
-            try:
-                result = await method(limit=100, before=before)
-            except TypeError:
-                result = await method()
-                threads.extend(self._thread_list(result))
-                return threads
-            batch = self._thread_list(result)
-            threads.extend(batch)
-            if len(batch) < 100 or not batch:
-                return threads
-            oldest = min(batch, key=lambda t: self._thread_created_ts(t))
-            if self._thread_created_ts(oldest) <= self._activated_at:
-                return threads
-            cursor_key = int(oldest.id)
-            if cursor_key in seen_cursors:
-                return threads
-            seen_cursors.add(cursor_key)
-            before = getattr(oldest, "created_at", None) or oldest.id
-
     async def catch_up(self, forum) -> int:
         """Reprise des posts créés pendant l'arrêt, archivés compris. Une à la fois."""
         if not self.enabled or forum is None:
             return 0
         self.ensure_initialized()
-        threads, seen = [], set()
-
-        def collect(batch):
-            for thread in batch:
-                if int(thread.id) not in seen:
-                    seen.add(int(thread.id))
-                    threads.append(thread)
-
-        method = getattr(forum, "fetch_active_threads", None)
-        if method is not None:
-            try:
-                collect(self._thread_list(await method()))
-            except Exception as exc:
-                self.log.warning("Rattrapage des posts : lecture fetch_active_threads échouée (%s)",
-                                 type(exc).__name__)
-        method = getattr(forum, "fetch_archived_threads", None)
-        if method is not None:
-            try:
-                collect(await self._fetch_archived_paged(method))
-            except Exception as exc:
-                self.log.warning("Rattrapage des posts : lecture fetch_archived_threads échouée (%s)",
-                                 type(exc).__name__)
+        self._cached_forum = forum
+        threads, _ = await self._list_forum_posts(forum)
         threads.sort(key=lambda t: self._thread_created_ts(t))
         handled = 0
         for thread in threads:
@@ -976,3 +1186,49 @@ class ModChecker:
             except Exception as exc:
                 self.log.warning("Post %s : rattrapage échoué (%s)", getattr(thread, "id", "?"), type(exc).__name__)
         return handled
+
+
+def main(argv=None) -> int:
+    """Essai sans publication : affiche la seule ligne de doublon, envoie rien."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) not in (1, 2) or not args[0].isdigit():
+        print("Usage : python3 modcheck_discord.py ID_MOD [NOM_DU_POST]", file=sys.stderr)
+        return 2
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    if not token:
+        print("DISCORD_BOT_TOKEN non réglé : essai impossible", file=sys.stderr)
+        return 2
+    forum_raw = os.environ.get("DISCORD_BOT_MODCHECK_FORUM_ID", "").strip()
+    if not forum_raw.isdigit():
+        print("DISCORD_BOT_MODCHECK_FORUM_ID non réglé : essai impossible", file=sys.stderr)
+        return 2
+    import discord  # import local : le module reste chargeable sans discord.py
+    checker = ModChecker.from_env()
+    checker.forum_id = int(forum_raw)
+
+    async def _run():
+        client = None
+        try:
+            client = discord.Client(intents=discord.Intents.none())
+            await client.login(token)
+            forum = await client.fetch_channel(checker.forum_id)
+            rule = await checker._duplicate_rule(
+                forum, current_id=0, current_name=args[1] if len(args) > 1 else "",
+                current_ids=[args[0]], include_all=True)
+            print(rule.line())
+            return 0
+        finally:
+            if client is not None:
+                await client.close()
+
+    try:
+        return asyncio.run(_run())
+    except Exception as exc:
+        print(f"Échec de l'essai ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    finally:
+        checker.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -353,6 +353,34 @@ The reply ends by reminding the two Game Master rules (beneficial to RP
 without negative impact; coherent with the Exitium Film universe) — see
 REFERENTIEL_PROJET.md §2.
 
+Every reply also carries a duplicate-check line, `Pas encore proposé dans ce salon`,
+just before that reminder — including posts without a Steam link (name only).
+The bot searches the forum's open and archived posts (earlier posts only; the
+first message of each is read in sequence and its Steam IDs cached in SQLite,
+bounded to 300 s in total) and reports one of three outcomes:
+
+- **already proposed** (`non respectée`) — a certain match: the same Workshop
+  ID, or the same normalised name (bracket prefixes, case, accents and
+  punctuation stripped) when at least one side has no Steam link;
+- **possible duplicate** (`non vérifiée`) — the same name with different Steam
+  links, or a close name (similarity ≥ 0.85, or one name contained in the other
+  as whole words). This is never stated as certain;
+- **no earlier post found** (`respectée`) — or `non vérifiée` when some posts
+  could not be read, in which case any match found is still shown with the
+  incomplete-reading note. The matched post's state (`admis`, `refusé`,
+  `marqué X` or `sans marque`) is read from its bracket prefixes.
+
+Reading first messages needs the **Read Message History** permission in the
+forum threads. Limit: a Steam link edited in an old post after its first
+message was read is not re-read (the cached IDs are kept).
+
+Dry run (prints only the duplicate line, sends nothing, writes only the
+`starters` cache; needs `DISCORD_BOT_TOKEN` and the forum settings above):
+
+```bash
+python3 data/scripts/discord/modcheck_discord.py <MOD_ID> ["<post name>"]
+```
+
 ## Security
 
 - **Two gates, both required**: the bot only obeys commands **in an allowed
