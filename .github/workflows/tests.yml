@@ -75,6 +75,13 @@ jobs:
         env:
           SSH_AUTHORITY_HOSTED_TEST: ${{ runner.environment }}
         run: |
+          # Certains runners GitHub lancent ce relais en root depuis /opt, que tout
+          # compte peut modifier : l'autorité SSH le refuse à raison. On protège
+          # son chemin sur cette VM jetable, sans assouplir le contrôle.
+          if [ -e /opt/hca/outbound-proxy ]; then
+            sudo chown root:root /opt/hca /opt/hca/outbound-proxy
+            sudo chmod go-w /opt /opt/hca /opt/hca/outbound-proxy
+          fi
           for scenario in normal term kill command-failure; do
             sudo env SSH_AUTHORITY_HOSTED_TEST="$SSH_AUTHORITY_HOSTED_TEST" GITHUB_ACTIONS=true \
               python3 tests/ssh_socket_supervisor.py run \

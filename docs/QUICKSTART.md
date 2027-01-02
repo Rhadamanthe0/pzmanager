@@ -4,7 +4,8 @@ Get your Project Zomboid server running in 10 minutes.
 
 ## Prerequisites
 
-- **OS**: Debian 12 or Ubuntu 22.04+
+- **OS**: Debian 12 or Ubuntu 22.04+ (the production server runs Debian 13;
+  see [complete restoration](TROUBLESHOOTING.md#complete-restoration-system--data))
 - **RAM**: 4GB minimum (8GB recommended)
 - **Disk**: 20GB+ free
 - **Access**: Root/sudo
