@@ -378,7 +378,10 @@ Dry run (prints only the duplicate line, sends nothing, writes only the
 `starters` cache; needs `DISCORD_BOT_TOKEN` and the forum settings above):
 
 ```bash
-python3 data/scripts/discord/modcheck_discord.py <MOD_ID> ["<post name>"]
+# as the manager account, from the pzmanager directory
+bash -c 'source data/scripts/lib/common.sh && source_env --read-only &&
+  exec data/scripts/discord/.venv/bin/python data/scripts/discord/modcheck_discord.py "$@"' \
+  _ <MOD_ID> ["<post name>"]
 ```
 
 ## Security

@@ -97,7 +97,6 @@ class FakeThread:
         self.name = name
         self.parent_id = forum_id
         self.parent = parent
-        self._jump_forum_id = forum_id
         self.created_at = datetime.fromtimestamp(created, timezone.utc)
         self._content = content
         self.sent, self.send_kwargs, self.fetch_calls = [], [], 0
@@ -107,7 +106,7 @@ class FakeThread:
 
     @property
     def jump_url(self):
-        return f"https://discord.com/channels/111222/{self._jump_forum_id}/{self.id}"
+        return f"https://discord.com/channels/111222/{self.id}"
 
     async def fetch_message(self, message_id):
         self.fetch_calls += 1
@@ -754,10 +753,8 @@ class Posts(ModcheckCase):
 
 def forum_with(active=(), archived=(), **kw):
     forum = FakeForum(active=tuple(active), archived=tuple(archived), **kw)
-    forum_id = forum.id
     for thread in list(active) + list(archived):
         thread.parent = forum
-        thread._jump_forum_id = forum_id
     return forum
 
 
@@ -927,24 +924,29 @@ class Doublons(ModcheckCase):
         self.assertNotIn("respectée —", line)
 
     def test_delai_depasse_garde_doublon_trouve(self):
-        offset = [0]
-        matched = FakeThread(thread_id=10, name="Ancien", content=link(222))
-        real_fetch = matched.fetch_message
+        """Une lecture bloquée (débit limité par Discord) est coupée par le délai réel."""
+        async def blocked_fetch(message_id):
+            await asyncio.Event().wait()
 
-        async def slow_fetch(message_id):
-            offset[0] = 9999
-            return await real_fetch(message_id)
-
-        matched.fetch_message = slow_fetch
-        current = FakeThread(thread_id=20, name="Nouveau", content=link(222))
-        forum_with(active=[current], archived=[matched])
-        checker = self.make_checker(now_func=lambda: NOW + offset[0])
-        run(checker.process_thread(current))
-        line = duplicate_line(current.sent[0])
-        self.assertIn("déjà proposé", line)
-        self.assertIn("lecture du salon incomplète", line)
-        self.assertIn("Sans musique", current.sent[0])
-        self.assertIn("Game Masters", current.sent[0])
+        for name, attendu in (("Ancien", "non respectée — déjà proposé"), (None, "je n'ai pas pu lire")):
+            with self.subTest(attendu=attendu):
+                blocked = FakeThread(thread_id=11, name="Bloqué", content="rien")
+                blocked.fetch_message = blocked_fetch
+                archived = [blocked]
+                if name:
+                    archived.insert(0, FakeThread(thread_id=10, name=name, content=link(222)))
+                current = FakeThread(thread_id=20, name="Nouveau", content=link(222))
+                forum_with(active=[current], archived=archived)
+                checker = self.make_checker(duplicate_timeout_s=0.2,
+                                            db_path=str(self.tmp / f"delai-{name}.sqlite3"))
+                self.assertEqual(run(checker.process_thread(current)), "handled")
+                line = duplicate_line(current.sent[0])
+                self.assertIn(attendu, line)
+                self.assertNotIn(": respectée", line)
+                if name:
+                    self.assertIn("lecture du salon incomplète", line)
+                self.assertIn("Sans musique", current.sent[0])
+                self.assertIn("Game Masters", current.sent[0])
 
     def test_cache_pas_de_relecture_et_marque_actualisee(self):
         old = FakeThread(thread_id=10, name="[ADMIS] Ancien", content=link(111))
@@ -1022,6 +1024,16 @@ class Doublons(ModcheckCase):
         self.assertNotIn("@everyone", message)
         self.assertNotIn("](http://", message)
         self.assertIn(f"]({old.jump_url})", message)
+
+    def test_titre_a_crochet_coupe_garde_un_lien_valide(self):
+        old = FakeThread(thread_id=10, name="[ADMIS] " + "x" * 30 + " [version coupée au milieu]",
+                         content=link(111))
+        current = FakeThread(thread_id=20, name="Autre", content=link(111))
+        forum_with(active=[current], archived=[old])
+        run(self.make_checker().process_thread(current))
+        label = duplicate_line(current.sent[0]).split("déjà proposé : [", 1)[1].split("](", 1)[0]
+        self.assertNotIn("[", label)
+        self.assertNotIn("]", label)
 
     def test_message_3_mods_longues_citations_tient(self):
         old = FakeThread(thread_id=10, name="[ADMIS] Ancien Mod", content=link(111))

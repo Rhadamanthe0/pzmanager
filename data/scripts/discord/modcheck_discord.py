@@ -150,6 +150,13 @@ def post_state(title) -> str:
     return f"marqué {escape_external(str(prefixes[0]).strip()[:20])}"
 
 
+def _shown_title(title) -> str:
+    """Titre d'un lien : sans préfixes (l'état est dit à part) ni crochets, qui
+    casseraient le lien Markdown une fois le titre coupé."""
+    rest = _bracket_prefixes(title)[1].strip() or str(title or "")
+    return escape_external(rest.replace("[", "(").replace("]", ")")[:40]) or "post sans titre"
+
+
 def _names_close(a_norm, b_norm) -> bool:
     if not a_norm or not b_norm:
         return False
@@ -488,15 +495,7 @@ class ModChecker:
         with self._db_lock:
             row = db.execute("SELECT mod_ids FROM starters WHERE thread_id=?",
                              (int(thread_id),)).fetchone()
-        if row is None:
-            return None
-        try:
-            parsed = json.loads(row[0])
-            if isinstance(parsed, list):
-                return [str(x) for x in parsed]
-        except (TypeError, ValueError):
-            pass
-        return [x for x in str(row[0]).split(",") if x]
+        return None if row is None else json.loads(row[0])
 
     def _cache_starter_ids(self, thread_id, mod_ids):
         db = self._connect(starters_only=True)
@@ -882,10 +881,7 @@ class ModChecker:
                 return float(created.timestamp())
             except (OSError, OverflowError, ValueError):
                 pass
-        try:
-            return ((int(thread.id) >> 22) + 1420070400000) / 1000
-        except (TypeError, ValueError, OverflowError, AttributeError):
-            return float(self._now())
+        return ((int(thread.id) >> 22) + 1420070400000) / 1000  # date du snowflake
 
     def _is_forum_thread(self, thread) -> bool:
         parent_id = getattr(thread, "parent_id", None)
@@ -955,157 +951,103 @@ class ModChecker:
         else:
             await thread.send(content)
 
-    def _deadline_passed(self, deadline) -> bool:
-        return deadline is not None and float(self._now()) >= float(deadline)
+    async def _list_forum_posts(self, forum, posts) -> bool:
+        """Ajoute à `posts` (par identifiant) les posts ouverts puis archivés du forum.
 
-    async def _list_forum_posts(self, forum, deadline=None):
-        """(posts du forum sans doublon, lecture complète) via les API réelles.
-
-        Toute exception est journalisée par son seul type : les posts déjà
-        lus sont gardés et la lecture est dite incomplète."""
-        if forum is None:
-            return [], False
-        complet, seen = True, {}
-        try:
-            forum_id = int(getattr(forum, "id", None) or self.forum_id)
-        except (TypeError, ValueError):
-            forum_id = self.forum_id
-
-        def keep(thread):
-            try:
-                parent_id = getattr(thread, "parent_id", None)
-                if parent_id is None:
-                    parent = getattr(thread, "parent", None)
-                    parent_id = getattr(parent, "id", None) if parent is not None else None
-                if forum_id is not None and (parent_id is None or int(parent_id) != forum_id):
-                    return
-                seen.setdefault(int(thread.id), thread)
-            except (TypeError, ValueError):
-                return
-
-        try:
-            for thread in await forum.guild.active_threads() or []:
-                if self._deadline_passed(deadline):
-                    complet = False
-                    break
-                keep(thread)
-        except Exception as exc:
-            self.log.warning("Lecture des posts actifs du forum échouée (%s)", type(exc).__name__)
-            complet = False
-        if self._deadline_passed(deadline):
-            return list(seen.values()), False
-        try:
-            async for thread in forum.archived_threads(limit=None):
-                if self._deadline_passed(deadline):
-                    complet = False
-                    break
-                keep(thread)
-        except Exception as exc:
-            self.log.warning("Lecture des posts archivés du forum échouée (%s)", type(exc).__name__)
-            complet = False
-        return list(seen.values()), complet
-
-    async def _duplicate_rule(self, forum, *, current_id, current_name, current_ids,
-                              include_all=False) -> Rule:
-        """Règle « Pas encore proposé dans ce salon » pour un nouveau post."""
-        timeout = self.duplicate_timeout_s
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
-            timeout = DUPLICATE_TIMEOUT_S
-        deadline = float(self._now()) + float(timeout)
-        try:
-            posts, complet = await self._list_forum_posts(forum, deadline=deadline)
-        except Exception as exc:
-            self.log.warning("Recherche de doublon : lecture du salon échouée (%s)",
-                             type(exc).__name__)
-            posts, complet = [], False
-        if self._deadline_passed(deadline):
-            complet = False
-        current_norm = normalize_post_name(current_name)
-        current_id_set = {str(x) for x in (current_ids or [])}
-        matches = []
-        for old in posts:
-            if self._deadline_passed(deadline):
-                complet = False
-                break
-            try:
-                old_id = int(old.id)
-            except (TypeError, ValueError, AttributeError):
-                continue
-            if not include_all:
-                try:
-                    if old_id >= int(current_id):
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            old_name = str(getattr(old, "name", "") or "")
-            old_norm = normalize_post_name(old_name)
-            old_ids = extract_mod_ids(old_name)
-            liens_inconnus = False
-            try:
-                cached = self._cached_starter_ids(old_id)
-            except Exception as exc:
-                self.log.warning("Post %s : cache des doublons illisible (%s)",
-                                   old_id, type(exc).__name__)
-                cached, complet = None, False
-            if cached is not None:
-                for mod_id in cached:
-                    if mod_id not in old_ids:
-                        old_ids.append(mod_id)
-            else:
-                try:
-                    message = await old.fetch_message(old.id)
-                    starter_ids = extract_mod_ids(getattr(message, "content", "") or "")
-                    self._cache_starter_ids(old_id, starter_ids)
-                    for mod_id in starter_ids:
-                        if mod_id not in old_ids:
-                            old_ids.append(mod_id)
-                except Exception as exc:
-                    if getattr(exc, "status", None) == 404:
-                        pass  # premier message supprimé : lu sans lien, non mis en cache
-                    else:
-                        self.log.warning("Post %s : premier message illisible pour les doublons (%s)",
-                                           old_id, type(exc).__name__)
-                        complet = False
-                        liens_inconnus = True
-            old_id_set = set(old_ids)
-            if current_id_set & old_id_set:
-                rank, certain, kind = 0, True, "même mod Steam"
-            elif old_norm and old_norm == current_norm:
-                if not current_id_set or (not old_id_set and not liens_inconnus):
-                    rank, certain, kind = 1, True, "même nom"
-                elif liens_inconnus:
-                    rank, certain, kind = 2, False, "même nom, lien non lu"
-                else:
-                    rank, certain, kind = 2, False, "même nom, lien Steam différent"
-            elif _names_close(old_norm, current_norm):
-                rank, certain, kind = 3, False, "nom proche"
-            else:
-                continue
-            matches.append((rank, old_id, old, certain, kind))
-        if self._deadline_passed(deadline):
-            complet = False
-        matches.sort(key=lambda item: (item[0], -item[1]))
-        if matches:
-            certains = [m for m in matches if m[3]]
-            chosen = certains or matches
-            certain = bool(certains)
-            shown = []
-            for _, _, old, _, kind in chosen[:2]:
-                old_name = str(getattr(old, "name", "") or "")
-                shown.append(f"[{escape_external(old_name[:40])}]"
-                             f"({getattr(old, 'jump_url', '') or ''}) "
-                             f"({post_state(old_name)}, {kind})")
-            raison = f"{'déjà proposé' if certain else 'doublon possible'} : {'; '.join(shown)}"
-            if len(chosen) > 2:
-                raison += f" (+{len(chosen) - 2} autres)"
-            if not complet:
-                raison += " ; lecture du salon incomplète"
-            return Rule(DUPLICATE_LABEL, "non respectée" if certain else "non vérifiée", raison)
+        Rend vrai si la lecture est complète. Une erreur est journalisée par son
+        seul type et garde les posts déjà lus. discord.py pagine et respecte
+        seul les limites de débit."""
+        complet = forum is not None
         if complet:
-            return Rule(DUPLICATE_LABEL, "respectée",
-                        "aucun post antérieur avec le même lien Steam ou un nom proche")
-        return Rule(DUPLICATE_LABEL, "non vérifiée",
-                    "je n'ai pas pu lire tous les posts du salon")
+            try:
+                for thread in await forum.guild.active_threads():
+                    if self._is_forum_thread(thread):
+                        posts.setdefault(int(thread.id), thread)
+            except Exception as exc:
+                self.log.warning("Lecture des posts ouverts du forum échouée (%s)", type(exc).__name__)
+                complet = False
+            try:
+                async for thread in forum.archived_threads(limit=None):
+                    posts.setdefault(int(thread.id), thread)
+            except Exception as exc:
+                self.log.warning("Lecture des posts archivés du forum échouée (%s)", type(exc).__name__)
+                complet = False
+        return complet
+
+    async def _starter_ids(self, thread):
+        """Identifiants Steam du premier message, ou None s'il est illisible."""
+        cached = self._cached_starter_ids(thread.id)
+        if cached is not None:
+            return cached
+        try:
+            message = await thread.fetch_message(thread.id)
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return []  # premier message supprimé : lu sans lien, jamais mis en cache
+            self.log.warning("Post %s : premier message illisible pour les doublons (%s)",
+                             thread.id, type(exc).__name__)
+            return None
+        mod_ids = extract_mod_ids(getattr(message, "content", ""))
+        self._cache_starter_ids(thread.id, mod_ids)
+        return mod_ids
+
+    async def _find_duplicates(self, forum, before_id, name, mod_ids, matches) -> bool:
+        """Ajoute à `matches` les posts semblables ; rend vrai si tout a été lu."""
+        posts = {}
+        complet = await self._list_forum_posts(forum, posts)
+        wanted, norm = set(mod_ids), normalize_post_name(name)
+        for old_id, old in posts.items():
+            if before_id is not None and old_id >= before_id:
+                continue  # le post lui-même et les posts plus récents
+            starter_ids = await self._starter_ids(old)
+            if starter_ids is None:
+                complet = False
+            old_ids = set(extract_mod_ids(old.name)) | set(starter_ids or [])
+            old_norm = normalize_post_name(old.name)
+            if wanted & old_ids:
+                rank, kind = 0, "même mod Steam"
+            elif norm and old_norm == norm:
+                if not wanted or (starter_ids is not None and not old_ids):
+                    rank, kind = 1, "même nom"
+                elif old_ids:
+                    rank, kind = 2, "même nom, lien Steam différent"
+                else:
+                    rank, kind = 2, "même nom, lien non lu"
+            elif _names_close(old_norm, norm):
+                rank, kind = 3, "nom proche"
+            else:
+                continue
+            matches.append((rank, -old_id, old, kind))
+        return complet
+
+    async def duplicate_rule(self, forum, before_id, name, mod_ids) -> Rule:
+        """Règle « Pas encore proposé » ; before_id=None compare à tous les posts."""
+        matches = []
+        try:
+            # Le délai coupe aussi une attente en cours (limite de débit) ; les
+            # correspondances et le cache déjà acquis sont gardés.
+            complet = await asyncio.wait_for(
+                self._find_duplicates(forum, before_id, name, mod_ids, matches),
+                timeout=self.duplicate_timeout_s)
+        except Exception as exc:
+            self.log.warning("Recherche de doublon interrompue (%s)", type(exc).__name__)
+            complet = False
+        if not matches:
+            if complet:
+                return Rule(DUPLICATE_LABEL, "respectée",
+                            "aucun post antérieur avec le même lien Steam ou un nom proche")
+            return Rule(DUPLICATE_LABEL, "non vérifiée", "je n'ai pas pu lire tous les posts du salon")
+        matches.sort(key=lambda m: m[:2])
+        certain = matches[0][0] <= 1
+        chosen = [m for m in matches if m[0] <= 1] if certain else matches
+        raison = ("déjà proposé : " if certain else "doublon possible : ") + " ; ".join(
+            f"[{_shown_title(old.name)}]({old.jump_url}) ({post_state(old.name)}, {kind})"
+            for _, _, old, kind in chosen[:2])
+        if len(chosen) > 2:
+            raison += f" (+{len(chosen) - 2} autres)"
+        if not complet:
+            raison += " ; lecture du salon incomplète"
+        return Rule(DUPLICATE_LABEL, "non respectée" if certain else "non vérifiée", raison)
 
     async def process_thread(self, thread) -> str:
         """handled (répondu ou déjà répondu), pending (échec borné), skipped, ignored."""
@@ -1147,16 +1089,8 @@ class ModChecker:
             text = f"{getattr(thread, 'name', '') or ''}\n{content}"
             mod_ids = extract_mod_ids(text)
             forum = getattr(thread, "parent", None) or self._cached_forum
-            try:
-                duplicate_line = (await self._duplicate_rule(
-                    forum, current_id=thread_id,
-                    current_name=getattr(thread, "name", "") or "",
-                    current_ids=mod_ids)).line()
-            except Exception as exc:
-                self.log.warning("Post %s : recherche de doublon échouée (%s)",
-                                   thread_id, type(exc).__name__)
-                duplicate_line = Rule(DUPLICATE_LABEL, "non vérifiée",
-                                      "je n'ai pas pu lire tous les posts du salon").line()
+            duplicate_line = (await self.duplicate_rule(
+                forum, thread_id, getattr(thread, "name", ""), mod_ids)).line()
             try:
                 if not mod_ids:
                     message = build_no_link_message(duplicate_line)
@@ -1180,8 +1114,9 @@ class ModChecker:
             return 0
         self.ensure_initialized()
         self._cached_forum = forum
-        threads, _ = await self._list_forum_posts(forum)
-        threads.sort(key=lambda t: self._thread_created_ts(t))
+        posts = {}
+        await self._list_forum_posts(forum, posts)
+        threads = sorted(posts.values(), key=self._thread_created_ts)
         handled = 0
         for thread in threads:
             try:
@@ -1193,7 +1128,7 @@ class ModChecker:
 
 
 def main(argv=None) -> int:
-    """Essai sans publication : affiche la seule ligne de doublon, envoie rien."""
+    """Essai sans publication : affiche la seule ligne de doublon, n'envoie rien."""
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) not in (1, 2) or not args[0].isdigit():
         print("Usage : python3 modcheck_discord.py ID_MOD [NOM_DU_POST]", file=sys.stderr)
@@ -1216,9 +1151,8 @@ def main(argv=None) -> int:
             client = discord.Client(intents=discord.Intents.none())
             await client.login(token)
             forum = await client.fetch_channel(checker.forum_id)
-            rule = await checker._duplicate_rule(
-                forum, current_id=0, current_name=args[1] if len(args) > 1 else "",
-                current_ids=[args[0]], include_all=True)
+            rule = await checker.duplicate_rule(
+                forum, None, args[1] if len(args) > 1 else "", [args[0]])
             print(rule.line())
             return 0
         finally:
